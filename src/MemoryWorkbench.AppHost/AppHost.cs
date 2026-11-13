@@ -1,3 +1,4 @@
+using Aspire.Hosting.ApplicationModel;
 using CommunityToolkit.Aspire.Hosting.Dapr;
 using Projects;
 
@@ -8,7 +9,12 @@ var daprRuntime = Path.Combine(projectRoot, ".local", "dapr-runtime");
 
 var builder = DistributedApplication.CreateBuilder(args);
 
-var postgres = builder.AddPostgres("postgres");
+var postgresPassword = builder.AddParameterFromConfiguration(
+    "postgres-password",
+    "Parameters:postgres-password",
+    secret: true);
+var postgres = builder.AddPostgres("postgres", password: postgresPassword)
+    .WithDataVolume("memory-workbench-postgres-data");
 var database = postgres.AddDatabase("workbench");
 
 builder.AddDapr(options => options.DaprPath = daprCli);

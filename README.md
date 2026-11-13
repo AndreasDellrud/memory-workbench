@@ -7,9 +7,10 @@ format. It does not infer general meaning from arbitrary transcripts.
 
 ## Run locally
 
-Requirements: Docker, `mise`, and the pinned .NET SDK 10.0.401. The machine's
-system `dotnet` currently has no SDK, so use the repository script, which selects
-the installed SDK and starts the pinned local Dapr CLI/runtime when needed:
+Requirements: Docker, OpenSSL, `mise`, and the pinned .NET SDK 10.0.401. The
+machine's system `dotnet` currently has no SDK, so use the repository script,
+which selects the installed SDK and starts the pinned local Dapr CLI/runtime
+when needed:
 
 ```bash
 ./scripts/run-local.sh
@@ -22,9 +23,11 @@ the durable ingestion/review wait; Marten stores immutable source bytes, source
 status, candidates, and review history. Dapr's local Redis from `dapr init` stores
 workflow state. Wolverine is optional and is not included in this slice.
 
-Runtime containers and local tool downloads are disposable experiment resources;
-`./scripts/setup-local.sh` prepares them. Stop the AppHost with Ctrl+C when done.
-The local Dapr system containers started during validation are left running.
+`./scripts/setup-local.sh` prepares local tool downloads. PostgreSQL catalogue
+data uses the named `memory-workbench-postgres-data` volume and the AppHost's
+project-scoped user secret, so ordinary AppHost stops preserve the catalogue.
+Do not remove that volume to recover a workflow. Dapr system containers started
+during validation are left running. Stop the AppHost with Ctrl+C when done.
 
 ## Validate
 

@@ -43,12 +43,10 @@ environment issues were resolved rather than dropping the experiment stack:
    without adding a custom secret bridge for the first milestone.
 
 PostgreSQL data and Dapr Redis workflow state persist across worker restarts.
-The local PostgreSQL container has no project data volume and is disposable;
-restarting the full AppHost may discard its records. Dapr's initialized Redis
-container persists workflow state across AppHost starts on this machine, so a
-fresh local experiment run may need its own clean Dapr state. The validation
-cleared only the task-created `dapr_redis` container before running the fixture.
-These local defaults are for experimentation, not production.
+The first milestone did not configure a project PostgreSQL data volume, so a
+full AppHost restart could discard catalogue records while Redis retained
+workflow state. The follow-up below repairs that lifecycle gap. These local
+defaults are for experimentation, not production.
 
 ## Acceptance evidence
 
@@ -94,6 +92,58 @@ The automated checks and HTTP runtime checks are not human playtesting. Browser
 automation was unavailable in this session, so visual interaction has not been
 human-accepted. The UI source and its API interactions were reviewed, but that is
 not equivalent to playing through the interface.
+
+## PostgreSQL full-restart follow-up (mwb-8yp)
+
+The first full AppHost stop confirmed that PostgreSQL's anonymous volume was
+removed while the separate Dapr Redis containers remained available. Before the
+stop, the two synthetic catalogue records were backed up with `pg_dump`. Their
+records were restored into the new named volume once; no database or Dapr state
+was cleared as recovery. A later restart showed that a named volume alone was
+insufficient: PostgreSQL kept its initialized role password, while the AppHost's
+generated password changed when the DLL was launched directly.
+
+The repaired setup uses the Aspire volume `memory-workbench-postgres-data` at
+PostgreSQL 18's `/var/lib/postgresql` mount. `scripts/run-local.sh` creates a
+project-scoped `postgres-password` user secret only if it is missing, then
+passes it to the AppHost as configuration. The AppHost reads that configured
+secret for its PostgreSQL resource. Keeping this credential stable is required
+because PostgreSQL applies `POSTGRES_PASSWORD` when the data directory is first
+initialized; changing the container environment does not rotate an existing
+database role. During recovery, the existing role was reconciled once to the
+project secret using an isolated PostgreSQL helper on the same named volume.
+
+Acceptance on 2026-11-13 used synthetic data only. After credential repair, the
+AppHost was stopped with Ctrl+C and started again with `scripts/run-local.sh`;
+the final restart did not run a restore or reset step. The API returned ready
+and `/api/dashboard` returned both records. Before and after this final restart,
+`cmp` confirmed exact equality for the provided fixture bytes, all 10 candidates,
+the 8 accepted findings, and the reviewed ingestion status. The fixture bytes
+hash to
+`72e74b36f1d1aa46b4fd37a9e38bc572b76cbc58178467b5270e47b53a3669e7`; its
+candidate decisions remain 8 Accepted and 2 Rejected. The malformed synthetic
+upload also remained retrievable with bytes hashing to its content-addressed ID
+`a4e54678ffcc21fb5b8e89f26ad975d3e07e9b282b211fdcf057f4ff49623e83`.
+Catalogue and workflow states agreed after restart: the reviewed fixture was
+`Reviewed` / `Completed`, and the malformed upload was `Failed` / `Failed`.
+The dashboard reported two catalogue records, the fixture's findings endpoint
+returned 8 items, and the candidate endpoint returned all 10 decisions.
+
+`mise exec dotnet@10.0.401 -- dotnet test
+tests/MemoryWorkbench.Core.Tests/MemoryWorkbench.Core.Tests.csproj --no-restore`
+passed all 7 tests. The solution built with zero warnings and errors;
+`dotnet format whitespace --verify-no-changes` and `bash -n scripts/run-local.sh`
+also passed. These checks validate code and API behavior, not human visual
+playtesting or recovery from host loss, explicit volume deletion, Redis loss, or
+a crash between a review transaction and its separate Dapr notification.
+
+Successor handoff: Beads issue `mwb-8yp` owns the implementation and runtime
+evidence. The Beads actor is Andreas Dellrud; the current session used the Mail
+identity FuchsiaThrush and Herdr pane `wV:p3`. The persistence reviewer in
+`wV:p4` confirmed the PostgreSQL/Dapr state split and identified the separate
+review-commit/notification crash window; it was not exercised by this restart
+test. Keep PostgreSQL, Dapr Workflow, Redis, and Marten in future acceptance.
+The local runtime remains available after the final successful restart.
 
 ## Limits and next boundary
 
