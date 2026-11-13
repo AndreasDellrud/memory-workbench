@@ -11,7 +11,12 @@ public sealed class MemoryIngestionWorkflow : Workflow<string, string>
 
     public override async Task<string> RunAsync(WorkflowContext context, string archiveId)
     {
-        await context.CallActivityAsync(nameof(ExtractSessionActivity), archiveId);
+        var extractedCount = await context.CallActivityAsync<int>(nameof(ExtractSessionActivity), archiveId);
+        if (extractedCount < 0)
+        {
+            return "The archived source was rejected during parsing.";
+        }
+
         var pendingCount = await context.CallActivityAsync<int>(nameof(GetPendingCandidateCountActivity), archiveId);
 
         while (pendingCount > 0)
@@ -32,7 +37,12 @@ public sealed class MemoryIngestionWorkflowV2 : Workflow<string, string>
 
     public override async Task<string> RunAsync(WorkflowContext context, string archiveId)
     {
-        await context.CallActivityAsync(nameof(ExtractSessionActivity), archiveId);
+        var extractedCount = await context.CallActivityAsync<int>(nameof(ExtractSessionActivity), archiveId);
+        if (extractedCount < 0)
+        {
+            return "The archived source was rejected during parsing.";
+        }
+
         var pendingCount = await context.CallActivityAsync<int>(nameof(GetPendingCandidateCountActivity), archiveId);
 
         while (pendingCount > 0)
@@ -49,7 +59,7 @@ public sealed class MemoryIngestionWorkflowV2 : Workflow<string, string>
 
 public sealed class ExtractSessionActivity(
     WorkbenchRepository repository,
-    SessionFixtureParser parser,
+    SourceParserDispatcher parser,
     FixtureCandidateExtractor extractor)
     : WorkflowActivity<string, int>
 {
@@ -61,7 +71,7 @@ public sealed class ExtractSessionActivity(
 
         try
         {
-            var source = parser.Parse(archive.OriginalBytes);
+            var source = parser.Parse(archive.FileName, archive.OriginalBytes);
             var candidates = extractor.Extract(source, archiveId);
             await repository.StoreCandidatesAsync(archiveId, source, candidates, CancellationToken.None);
             return candidates.Count;
@@ -69,7 +79,7 @@ public sealed class ExtractSessionActivity(
         catch (SourceFormatException exception)
         {
             await repository.SetFailedAsync(archiveId, exception.Message, CancellationToken.None);
-            throw;
+            return -1;
         }
     }
 }

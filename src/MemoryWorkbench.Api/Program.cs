@@ -1,17 +1,23 @@
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using Dapr.Client;
+using MemoryWorkbench.Api;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
+using ModelContextProtocol.AspNetCore;
 
 const string workerAppId = "memory-workbench-worker";
-const long maximumSourceBytes = 1_048_576;
+const long maximumSourceBytes = 16 * 1024 * 1024;
 
 var builder = WebApplication.CreateBuilder(args);
 builder.AddNpgsqlDataSource("workbench");
 builder.Services.AddWorkbenchPersistence();
-builder.Services.AddSingleton<SessionFixtureParser>();
+builder.Services.AddSingleton<SourceParserDispatcher>();
 builder.Services.AddSingleton<HandoffComposer>();
+builder.Services.AddSingleton<ProjectContextComposer>();
+builder.Services.AddMcpServer()
+    .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
+    .WithTools<ProjectContextTools>();
 builder.Services.AddAntiforgery();
 builder.Services.ConfigureHttpJsonOptions(options =>
     options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -24,6 +30,7 @@ app.UseAntiforgery();
 app.MapGet("/api/antiforgery", (Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, HttpContext context) =>
     Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
 app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
+app.MapMcp("/mcp");
 
 app.MapGet("/api/dashboard", async (
     WorkbenchRepository repository,
@@ -47,6 +54,22 @@ app.MapGet("/api/dashboard", async (
     return Results.Ok(rows);
 });
 
+app.MapGet("/api/context", async (
+    string? project,
+    WorkbenchRepository repository,
+    ProjectContextComposer composer,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(project) || project.Length > 4096)
+    {
+        return Results.BadRequest(new { error = "An exact source-reported project scope is required." });
+    }
+
+    var scope = project.Trim();
+    var candidates = await repository.GetCandidatesForProjectAsync(scope, cancellationToken);
+    return Results.Ok(composer.Compose(scope, candidates));
+});
+
 app.MapPost("/api/imports", async (
     IFormFile? source,
     WorkbenchRepository repository,
@@ -55,7 +78,7 @@ app.MapPost("/api/imports", async (
 {
     if (source is null || source.Length == 0)
     {
-        return Results.BadRequest(new { error = "Choose a non-empty JSON source file." });
+        return Results.BadRequest(new { error = "Choose a non-empty .json or .jsonl source file." });
     }
 
     if (source.Length > maximumSourceBytes)
@@ -188,7 +211,7 @@ app.MapGet("/api/sources/{archiveId}/evidence/{recordId}", async (
     string archiveId,
     string recordId,
     WorkbenchRepository repository,
-    SessionFixtureParser parser,
+    SourceParserDispatcher parser,
     CancellationToken cancellationToken) =>
 {
     var archive = await repository.GetArchiveAsync(archiveId, cancellationToken);
@@ -199,7 +222,7 @@ app.MapGet("/api/sources/{archiveId}/evidence/{recordId}", async (
 
     try
     {
-        var source = parser.Parse(archive.OriginalBytes);
+        var source = parser.Parse(archive.FileName, archive.OriginalBytes);
         var record = source.Records.SingleOrDefault(item => item.Id == recordId);
         return record is null
             ? Results.NotFound()

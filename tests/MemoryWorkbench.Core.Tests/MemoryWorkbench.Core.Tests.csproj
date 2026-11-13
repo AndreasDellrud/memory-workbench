@@ -15,5 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="../../src/MemoryWorkbench.Core/MemoryWorkbench.Core.csproj" />
     <None Include="../../fixtures/session-example.json" Link="Fixtures/session-example.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/codex-rollout-valid.jsonl" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Fixtures/codex-rollout-malformed.jsonl" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

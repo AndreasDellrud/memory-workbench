@@ -38,6 +38,16 @@ public sealed class HandoffComposer
             .Where(candidate => candidate.Category == CandidateCategory.OwnerPause)
             .Select(candidate => candidate.EvidenceLink)
             .ToArray();
+        var pauseState = resumeReported
+            ? "The source includes a reviewed owner-resume record; this handoff still grants no execution authority."
+            : pauseEvidence.Length > 0
+                ? "The source reports an owner pause and contains no reviewed owner-resume record."
+                : "No owner-pause or owner-resume record was found in the parsed source; owner pause state is unknown.";
+        var scope = source.Format == CodexRolloutParser.SupportedFormat
+            ? $"Codex source-reported working directory {source.Project}; findings are scoped to that reported directory and source revision, with no execution authority."
+            : source.Synthetic
+                ? $"Source declares synthetic; findings are scoped to project {source.Project} and source revision, with no execution authority."
+                : $"Findings are scoped to source-reported project {source.Project} and source revision, with no execution authority.";
 
         return new ProposedHandoff(
             source,
@@ -53,11 +63,9 @@ public sealed class HandoffComposer
             new OwnerPauseHandoff(
                 pauseEvidence,
                 resumeReported,
-                resumeReported
-                    ? "The source includes a reviewed owner-resume record; this handoff still grants no execution authority."
-                    : "The source reports an owner pause and contains no reviewed owner-resume record."),
+                pauseState),
             "Proposed; not accepted as a successor handoff.",
-            $"Synthetic fixture source only; findings are scoped to project {source.Project} and source revision.",
+            scope,
             "Source records are evidence candidates. Reported test outcomes, documentation, delivery, receipt, acknowledgment, readiness, and ownership remain distinct claims.");
     }
 }

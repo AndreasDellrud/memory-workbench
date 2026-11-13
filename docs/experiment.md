@@ -10,12 +10,13 @@ Wolverine remains optional and is omitted because Dapr Workflow owns the ingesti
 and review lifecycle.
 
 The product is a local evidence workbench, not a general transcript-understanding
-system. The only accepted format is the synthetic
-`memory-workbench-synthetic-session-v1` JSON fixture. It archives original bytes,
-extracts one candidate per source record, provides explicit human review, and
-returns reviewed findings and a proposed handoff with source links. Source text is
-never executed or promoted to active agent instructions. The app does not write to
-Codex memory, Beads, global skills, or unrelated project files.
+system. At the first milestone, the only accepted format was the synthetic
+`memory-workbench-synthetic-session-v1` JSON fixture. That milestone archived
+original bytes, extracted candidates, provided explicit review and returned
+source-linked findings and a proposed handoff. Source text was never executed or
+promoted to active agent instructions. The app does not write to Codex memory,
+Beads, global skills, or unrelated project files. The current intake contract is
+recorded under `Codex rollout adapter (mwb-ea7.4 implementation handoff)` below.
 
 ## Architecture and compatibility
 
@@ -244,3 +245,75 @@ browser surface was unavailable in this session, so UI claims remain limited to
 source inspection and JavaScript syntax/behavior checks. Burst review events also
 drained much more slowly than the six-second UI polling window; `mwb-ea7.10`
 tracks a measured latency investigation while preserving the honest pending state.
+
+## Codex rollout adapter (mwb-ea7.4 implementation handoff)
+
+The bounded adapter accepts a Codex rollout only when a user explicitly selects
+and uploads its `.jsonl` file. The server archives the uploaded bytes before
+workflow parsing, keeps the original content-addressed SHA-256 and duplicate
+behavior, and dispatches parsing from the archived filename. The API accepts at
+most 16 MiB per upload. The app does not scan `~/.codex/sessions`, archived
+rollouts, or any other local history. Owners must select only files they are
+authorized to import.
+
+The parser requires exactly one valid `session_meta` with a non-empty current
+thread `id` (falling back to `session_id`) and `cwd`. `id` and `session_id` may
+differ for forked threads. The value from `cwd` is source-reported working
+directory evidence; it does not prove repository membership or authenticity.
+Only non-empty `event_msg` `user_message` and `agent_message` string payloads
+become request/assertion candidates. User message text follows the pinned Codex
+normalization: when `## My request for Codex:` occurs, take text after its first
+occurrence and trim it; otherwise trim the message. Agent message text is trimmed.
+Blank JSONL lines are skipped without changing subsequent physical line numbers.
+Record ids are `line-N`, with sequence N equal to the original 1-based physical
+JSONL line for evidence lookup. Unknown valid records remain in the exact archived
+original and are not interpreted.
+Malformed JSON and invalid recognized payloads fail with line context. The
+existing declared-synthetic JSON parser remains available by `.json` filename.
+The `Synthetic` flag means the source format declares synthetic; Codex rollout
+has no such field, so the adapter sets it false without claiming that the source
+is real. Fabricated public-schema fixtures are test artifacts, not live-import
+provenance.
+
+The parser contract is grounded in the pinned public OpenAI Codex source at
+commit `7194b2177643f3c639cfc5b29f6398c545b0e7e2`: [`recorder_tests.rs`
+(`write_session_file`)](https://github.com/openai/codex/blob/7194b2177643f3c639cfc5b29f6398c545b0e7e2/codex-rs/rollout/src/recorder_tests.rs),
+[`search.rs` conversation extraction](https://github.com/openai/codex/blob/7194b2177643f3c639cfc5b29f6398c545b0e7e2/codex-rs/rollout/src/search.rs),
+and [`history/src/lib.rs` rollout line model](https://github.com/openai/codex/blob/7194b2177643f3c639cfc5b29f6398c545b0e7e2/codex-rs/history/src/lib.rs).
+Implementation was developed against fabricated fixtures only; no live rollout
+was ingested.
+
+CTO integration acceptance rebuilt the API and worker in the retained local
+Aspire runtime, then uploaded the fabricated public-schema fixture through the
+HTTP API. The archive id matched the fixture SHA-256, downloading the preserved
+original produced the same hash, and the two normalized candidates retained
+physical evidence lines 4 and 8. Re-uploading the same bytes returned the same
+archive with `duplicate: true` and did not add candidates. A malformed JSONL
+variant remained downloadable with its original hash, recorded a line-specific
+`Failed` ingestion, produced no handoff, and completed its workflow as a rejected
+source. That last check found and fixed an activity retry defect: deterministic
+format rejection now returns an explicit negative extraction result instead of
+rethrowing indefinitely. No private history was enumerated or read. Acceptance
+against a real rollout still requires Andreas to name the exact authorized file.
+
+## Scoped retrieval and MCP facade (mwb-ea7.5)
+
+The canonical retrieval contract is `GET /api/context?project=...`. The caller
+must supply the exact source-reported project or working-directory value. The
+response includes only accepted candidates from that exact scope and separates
+current findings, superseded findings, source requests, open questions,
+coordination evidence, and untrusted content. Pending, rejected, and cross-project
+candidates are not returned. A reviewed correction supersedes an accepted claim
+only when the stored source relationship names it; the older claim remains
+inspectable in `supersededFindings`. If no accepted current knowledge finding
+exists, the response abstains rather than manufacturing an answer.
+
+The same contract is exposed at `/mcp` through the single read-only
+`get_project_context` tool. The implementation pins the official
+`ModelContextProtocol.AspNetCore` 2.4.0 package and uses stateless Streamable HTTP.
+No MCP import, review, correction, execution, or permission-granting tool exists.
+Local acceptance used an official 2.4.0 C# MCP client in a disposable project,
+listed exactly that tool, and retrieved the same reviewed assertion and evidence
+link as the HTTP API without changing global client configuration. HTTP acceptance
+also verified an exact-scope finding, a structured missing-scope abstention, and a
+400 response for blank scope.

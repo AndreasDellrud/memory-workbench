@@ -82,6 +82,18 @@ public sealed class WorkbenchRepository(IDocumentStore store)
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<KnowledgeCandidate>> GetCandidatesForProjectAsync(
+        string project,
+        CancellationToken cancellationToken)
+    {
+        await using var session = store.QuerySession();
+        return await session.Query<KnowledgeCandidate>()
+            .Where(candidate => candidate.Project == project)
+            .OrderBy(candidate => candidate.ArchiveId)
+            .ThenBy(candidate => candidate.SourceSequence)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<KnowledgeCandidate?> GetCandidateAsync(string candidateId, CancellationToken cancellationToken)
     {
         await using var session = store.QuerySession();

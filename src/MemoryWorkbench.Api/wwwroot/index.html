@@ -21,11 +21,11 @@
   </style>
 </head>
 <body>
-  <header><h1>Memory Workbench</h1><p class="muted">Synthetic source archive, evidence-linked candidates, explicit review and proposed handoff.</p></header>
+  <header><h1>Memory Workbench</h1><p class="muted">Selected source archive, evidence-linked candidates, explicit review and proposed handoff.</p></header>
   <section>
-    <h2>Import a synthetic session</h2>
-    <p>The first milestone accepts only <code>memory-workbench-synthetic-session-v1</code> JSON fixtures. Source text is treated as untrusted evidence; it is never executed.</p>
-    <form id="upload"><input type="file" name="source" accept="application/json,.json" required><button>Archive and process</button></form>
+    <h2>Import a selected source</h2>
+    <p>Choose either a declared-synthetic <code>.json</code> fixture or a Codex rollout <code>.jsonl</code> export. Only the selected file is read; this app never scans local session histories. Upload only a source you are authorized to import. Files may be up to 16 MiB. Source text remains untrusted evidence and is never executed.</p>
+    <form id="upload"><input type="file" name="source" accept="application/json,.json,.jsonl" required><button>Archive and process</button></form>
     <p id="upload-message" role="status" class="muted"></p>
   </section>
   <section><div class="row"><h2>Sources</h2><button id="refresh" class="secondary">Refresh</button></div><div id="sources" class="muted">Loading…</div></section>
@@ -49,7 +49,8 @@
         for (const row of rows) {
           const card = document.createElement('article');
           const title = document.createElement('h3'); title.textContent = row.sourceId || row.archiveId.slice(0, 16);
-          const summary = document.createElement('p'); summary.textContent = `${row.project || 'Unparsed source'} · ${row.status} · ${row.candidateCount} candidates · workflow ${row.workflow.status}`;
+          const locationLabel = row.sourceFormat === 'openai-codex-rollout-jsonl' ? 'Source-reported working directory' : 'Source-reported project';
+          const summary = document.createElement('p'); summary.textContent = `${row.project ? `${locationLabel} ${row.project}` : 'Unparsed source'} · ${row.status} · ${row.candidateCount} candidates · workflow ${row.workflow.status}`;
           const open = document.createElement('button'); open.textContent = 'Review source'; open.onclick = () => showSource(row.archiveId);
           card.append(title, summary);
           if (row.failure) { const failure = document.createElement('p'); failure.className='error'; failure.textContent = `Processing failed: ${row.failure}`; card.append(failure); }
@@ -64,7 +65,8 @@
         const status=await request(`/api/sources/${id}/status`);
         section.replaceChildren();
         const heading=document.createElement('h2'); heading.textContent=status.sourceId ? `${status.sourceId} · ${status.project}` : `Archived source ${id.slice(0,16)}`; section.append(heading);
-        section.append(field('Archive id',id),field('Source format',status.sourceFormat),field('Synthetic',status.synthetic),field('Ingestion status',status.status),field('Workflow status',status.workflow.status));
+        const locationLabel=status.sourceFormat==='openai-codex-rollout-jsonl'?'Source-reported working directory':'Source-reported project';
+        section.append(field('Archive id',id),field('Source format',status.sourceFormat),field(locationLabel,status.project),field('Source declares synthetic',status.synthetic),field('Ingestion status',status.status),field('Workflow status',status.workflow.status));
         const original=document.createElement('a'); original.href=`/api/sources/${id}/original`; original.textContent='Download preserved original'; section.append(original);
         if (status.status==='Failed') {
           const failureHeading=document.createElement('h3'); failureHeading.textContent='Processing failure'; section.append(failureHeading);

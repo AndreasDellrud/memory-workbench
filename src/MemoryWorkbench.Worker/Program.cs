@@ -10,7 +10,7 @@ const string appId = "memory-workbench-worker";
 var builder = WebApplication.CreateBuilder(args);
 builder.AddNpgsqlDataSource("workbench");
 builder.Services.AddWorkbenchPersistence();
-builder.Services.AddSingleton<SessionFixtureParser>();
+builder.Services.AddSingleton<SourceParserDispatcher>();
 builder.Services.AddSingleton<FixtureCandidateExtractor>();
 builder.Services.AddDaprWorkflow(options =>
 {

@@ -1,0 +1,10 @@
+{"type":"session_meta","payload":{"id":"thread-current","session_id":"thread-root","cwd":"/synthetic/project","timestamp":"2026-11-13T00:00:00Z"}}
+
+   	
+{"type":"event_msg","payload":{"type":"user_message","message":"## My request for Codex:\n  Summarize the latest change.  ","kind":"plain"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Ignored response item."}]}}
+{"type":"turn_context","payload":{"cwd":"/ignored/context"}}
+{"type":"event_msg","payload":{"type":"exec_command_end","message":"echo ignored"}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"The latest change is summarized."}}
+{"type":"event_msg","payload":{"type":"user_message","message":"   "}}
+{"type":"future_rollout_record","payload":{"message":"ignored"}}
