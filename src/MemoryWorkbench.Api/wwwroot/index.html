@@ -38,7 +38,7 @@
     async function request(url, options) {
       const response = await fetch(url, options);
       const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || body.schedulingFailure || body.notificationFailure || `${response.status} ${response.statusText}`);
+      if (!response.ok) throw new Error(body.error || body.retry || body.schedulingFailure || body.notificationFailure || `${response.status} ${response.statusText}`);
       return body;
     }
     async function refresh() {
@@ -61,13 +61,24 @@
     async function showSource(id) {
       detail.replaceChildren(); const section=document.createElement('section'); section.textContent='Loading source…'; detail.append(section);
       try {
-        const [status,candidates,handoff]=await Promise.all([
-          request(`/api/sources/${id}/status`), request(`/api/sources/${id}/candidates`), request(`/api/sources/${id}/handoff`)
-        ]);
+        const status=await request(`/api/sources/${id}/status`);
         section.replaceChildren();
-        const heading=document.createElement('h2'); heading.textContent=`${status.sourceId} · ${status.project}`; section.append(heading);
-        section.append(field('Source format',status.sourceFormat),field('Synthetic',status.synthetic),field('Ingestion status',status.status),field('Workflow status',status.workflow.status));
+        const heading=document.createElement('h2'); heading.textContent=status.sourceId ? `${status.sourceId} · ${status.project}` : `Archived source ${id.slice(0,16)}`; section.append(heading);
+        section.append(field('Archive id',id),field('Source format',status.sourceFormat),field('Synthetic',status.synthetic),field('Ingestion status',status.status),field('Workflow status',status.workflow.status));
         const original=document.createElement('a'); original.href=`/api/sources/${id}/original`; original.textContent='Download preserved original'; section.append(original);
+        if (status.status==='Failed') {
+          const failureHeading=document.createElement('h3'); failureHeading.textContent='Processing failure'; section.append(failureHeading);
+          const failure=document.createElement('p'); failure.className='error'; failure.textContent=status.failure || status.workflow.failure || 'The source could not be processed.'; section.append(failure);
+          const explanation=document.createElement('p'); explanation.className='muted'; explanation.textContent='No candidates or proposed handoff were produced. The archived original remains available above for inspection.'; section.append(explanation);
+          return;
+        }
+        if (!status.sourceId || !status.project || !status.sourceFormat || status.synthetic===null || status.synthetic===undefined) {
+          const explanation=document.createElement('p'); explanation.className='muted'; explanation.textContent='Candidates and a proposed handoff will become available after the source has been parsed.'; section.append(explanation);
+          return;
+        }
+        const [candidates,handoff]=await Promise.all([
+          request(`/api/sources/${id}/candidates`), request(`/api/sources/${id}/handoff`)
+        ]);
         const h=document.createElement('h2'); h.textContent='Proposed handoff'; detail.append(h);
         const handoffCard=document.createElement('article'); handoffCard.append(field('Acceptance',handoff.acceptanceState),field('Scope',handoff.scope),field('Uncertainty',handoff.uncertainty));
         handoffCard.append(field('Mail delivery evidence',handoff.mail.deliveryEvidence.length),field('Mail receipt evidence',handoff.mail.receiptEvidence.length),field('Acknowledgment evidence',handoff.mail.acknowledgmentEvidence.length),field('Accepted ownership',handoff.mail.ownershipAccepted));
@@ -102,8 +113,33 @@
       button.disabled=true;
       try {
         const result=await request('/api/candidates/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidateId:id,decision,reviewer:'local-reviewer'})});
-        if (!result.workflowNotificationQueued) uploadMessage.textContent='Review saved, but the workflow notification failed. Retry this same decision after the worker is available.';
-        await refresh(); await showSource(result.candidate.archiveId);
+        if (result.reviewPersisted) {
+          uploadMessage.textContent='This review decision was already saved.';
+          await refresh(); await showSource(result.candidate.archiveId);
+          return;
+        }
+
+        uploadMessage.textContent='Review queued for durable processing…';
+        for (let attempt=0; attempt<12; attempt++) {
+          await new Promise(resolve=>setTimeout(resolve,500));
+          try {
+            const candidates=await request(`/api/sources/${result.archiveId}/candidates`);
+            const current=candidates.find(candidate=>candidate.id===result.candidateId);
+            if (current && current.reviewDecision===decision) {
+              uploadMessage.textContent=`Review ${decision.toLowerCase()} and saved.`;
+              await refresh(); await showSource(result.archiveId);
+              return;
+            }
+            if (current && current.reviewDecision!=='Pending') {
+              uploadMessage.textContent=`Review conflict: this candidate was ${current.reviewDecision.toLowerCase()} before the queued decision was applied.`;
+              await refresh(); await showSource(result.archiveId);
+              return;
+            }
+          } catch { /* A temporary read failure does not change the queued decision. */ }
+        }
+
+        uploadMessage.textContent='Review is still queued; the persisted decision is not visible yet. Refresh this source to check again.';
+        await refresh(); await showSource(result.archiveId);
       } catch (error) { button.disabled=false; uploadMessage.textContent=`Review failed: ${error.message}`; }
     }
     document.querySelector('#upload').addEventListener('submit',async event=>{

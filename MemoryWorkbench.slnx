@@ -8,5 +8,6 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MemoryWorkbench.Core.Tests/MemoryWorkbench.Core.Tests.csproj" />
+    <Project Path="tests/MemoryWorkbench.Persistence.Tests/MemoryWorkbench.Persistence.Tests.csproj" />
   </Folder>
 </Solution>

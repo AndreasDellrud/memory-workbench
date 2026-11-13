@@ -1,9 +1,19 @@
 # Memory Workbench
 
-An experimental local workbench for archiving a selected synthetic session,
-reviewing evidence-linked knowledge candidates, and composing a scoped successor
-handoff. This first milestone accepts only the documented synthetic-session JSON
-format. It does not infer general meaning from arbitrary transcripts.
+Memory Workbench is being developed as a local-first, evidence-governed memory
+product for developers who resume agent-assisted work across sessions and tools.
+The accepted first product hypothesis, release gates and evidence limits are in
+[the product decision](docs/product-market-decision.md); the owner-approved scope
+and execution authority are in [the CTO mandate](CTO-MANDATE.md).
+
+## Current runnable slice
+
+The implementation remains an experimental workbench for archiving a selected
+synthetic session, reviewing evidence-linked knowledge candidates, and composing
+a scoped successor handoff. It accepts only the documented synthetic-session JSON
+format and does not infer general meaning from arbitrary transcripts. The next
+product milestone adds an explicitly uploaded Codex rollout adapter without
+scanning local session histories.
 
 ## Run locally
 

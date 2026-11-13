@@ -250,43 +250,81 @@ app.MapPost("/api/candidates/review", async (
         return Results.BadRequest(new { error = "Reviewer must contain between 1 and 128 characters." });
     }
 
-    KnowledgeCandidate candidate;
-    try
+    if (string.IsNullOrWhiteSpace(request.CandidateId) || request.CandidateId.Length > 256)
     {
-        candidate = await repository.ReviewCandidateAsync(
-            request.CandidateId,
-            request.Decision,
-            request.Reviewer.Trim(),
-            cancellationToken);
-    }
-    catch (CandidateNotFoundException exception)
-    {
-        return Results.NotFound(new { error = exception.Message });
-    }
-    catch (ReviewConflictException exception)
-    {
-        return Results.Conflict(new { error = exception.Message });
+        return Results.BadRequest(new { error = "Candidate id is required." });
     }
 
-    var signal = new ReviewSignal(candidate.Id, candidate.ReviewDecision);
+    var candidate = await repository.GetCandidateAsync(request.CandidateId, cancellationToken);
+    if (candidate is null)
+    {
+        return Results.NotFound(new { error = $"Candidate '{request.CandidateId}' does not exist." });
+    }
+
+    var ingestion = await repository.GetIngestionAsync(candidate.ArchiveId, cancellationToken);
+    if (ingestion is null)
+    {
+        return Results.Conflict(new { error = "The candidate source has no ingestion workflow record." });
+    }
+    var isLegacyWorkflow = !ingestion.WorkflowInstanceId.StartsWith("ingest-v2-", StringComparison.Ordinal);
+
+    if (candidate.ReviewDecision != ReviewDecision.Pending)
+    {
+        if (candidate.ReviewDecision != request.Decision)
+        {
+            return Results.Conflict(new { error = $"Candidate '{candidate.Id}' already has review decision '{candidate.ReviewDecision}'." });
+        }
+
+        if (!isLegacyWorkflow)
+        {
+            return Results.Ok(new { candidate, workflowNotificationQueued = false, reviewPersisted = true });
+        }
+    }
+
     try
     {
-        await daprClient.InvokeMethodAsync(
+        var notification = await daprClient.InvokeMethodAsync<ReviewNotificationRequest, ReviewNotificationResponse>(
             HttpMethod.Post,
             workerAppId,
             $"internal/imports/{candidate.ArchiveId}/review-notification",
-            signal,
+            new ReviewNotificationRequest(candidate.Id, request.Decision, request.Reviewer.Trim()),
             cancellationToken);
-        return Results.Ok(new { candidate, workflowNotificationQueued = true });
+        if (!notification.Accepted)
+        {
+            if (notification.AlreadyPersisted)
+            {
+                var persisted = await repository.GetCandidateAsync(candidate.Id, cancellationToken);
+                return Results.Ok(new { candidate = persisted ?? candidate, workflowNotificationQueued = false, reviewPersisted = true });
+            }
+
+            return Results.Conflict(new { error = $"Candidate '{candidate.Id}' already has review decision '{notification.CurrentDecision}'." });
+        }
+
+        if (notification.ReviewPersisted)
+        {
+            var persisted = await repository.GetCandidateAsync(candidate.Id, cancellationToken);
+            return Results.Ok(new { candidate = persisted ?? candidate, workflowNotificationQueued = true, reviewPersisted = true });
+        }
+
+        return Results.Accepted($"/api/sources/{candidate.ArchiveId}/status", new
+        {
+            archiveId = candidate.ArchiveId,
+            candidateId = candidate.Id,
+            decision = request.Decision.ToString(),
+            workflowNotificationQueued = true,
+            reviewPersisted = false
+        });
     }
     catch (Exception exception)
     {
         return Results.Json(new
         {
-            candidate,
-            workflowNotificationQueued = false,
-            reviewWasRecorded = true,
-            retry = "Repeat this same review decision to enqueue the workflow notification again.",
+            archiveId = candidate.ArchiveId,
+            candidateId = candidate.Id,
+            decision = request.Decision.ToString(),
+            workflowNotificationQueued = (bool?)null,
+            reviewPersisted = false,
+            retry = "Queue status is unknown. Refresh the source before retrying the same decision.",
             notificationFailure = exception.Message
         }, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
@@ -317,3 +355,5 @@ internal sealed record ScheduleWorkflowRequest(string ArchiveId);
 internal sealed record ScheduleWorkflowResponse(string ArchiveId, string WorkflowInstanceId, bool WorkflowExists, string WorkflowStatus);
 internal sealed record WorkflowStatusResponse(bool Exists, string Status, DateTimeOffset? CreatedAt, DateTimeOffset? LastUpdatedAt, string? Failure);
 internal sealed record ReviewRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
+internal sealed record ReviewNotificationRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
+internal sealed record ReviewNotificationResponse(bool Accepted, bool AlreadyPersisted, bool ReviewPersisted, ReviewDecision? CurrentDecision);

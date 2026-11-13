@@ -15,8 +15,10 @@ builder.Services.AddSingleton<FixtureCandidateExtractor>();
 builder.Services.AddDaprWorkflow(options =>
 {
     options.RegisterWorkflow<MemoryIngestionWorkflow>();
+    options.RegisterWorkflow<MemoryIngestionWorkflowV2>();
     options.RegisterActivity<ExtractSessionActivity>();
     options.RegisterActivity<GetPendingCandidateCountActivity>();
+    options.RegisterActivity<ApplyReviewDecisionActivity>();
     options.RegisterActivity<MarkReviewedActivity>();
 });
 
@@ -40,8 +42,11 @@ app.MapPost("/internal/imports/{archiveId}/schedule", async (
     {
         try
         {
+            var workflowName = ingestion.WorkflowInstanceId.StartsWith("ingest-v2-", StringComparison.Ordinal)
+                ? MemoryIngestionWorkflowV2.WorkflowName
+                : MemoryIngestionWorkflow.WorkflowName;
             await workflowClient.ScheduleNewWorkflowAsync(
-                MemoryIngestionWorkflow.WorkflowName,
+                workflowName,
                 ingestion.WorkflowInstanceId,
                 archiveId);
         }
@@ -68,12 +73,21 @@ app.MapPost("/internal/imports/{archiveId}/schedule", async (
 
 app.MapPost("/internal/imports/{archiveId}/review-notification", async (
     string archiveId,
-    ReviewSignal signal,
+    ReviewNotificationRequest request,
     WorkbenchRepository repository,
     DaprWorkflowClient workflowClient,
     CancellationToken cancellationToken) =>
 {
-    var candidate = await repository.GetCandidateAsync(signal.CandidateId, cancellationToken);
+    if (request.Decision is not ReviewDecision.Accepted and not ReviewDecision.Rejected
+        || string.IsNullOrWhiteSpace(request.CandidateId)
+        || request.CandidateId.Length > 256
+        || string.IsNullOrWhiteSpace(request.Reviewer)
+        || request.Reviewer.Length > 128)
+    {
+        return Results.BadRequest(new { error = "A valid review decision and reviewer are required." });
+    }
+
+    var candidate = await repository.GetCandidateAsync(request.CandidateId, cancellationToken);
     if (candidate is null || candidate.ArchiveId != archiveId)
     {
         return Results.NotFound(new { error = "Candidate was not found in this source archive." });
@@ -85,13 +99,65 @@ app.MapPost("/internal/imports/{archiveId}/review-notification", async (
         return Results.NotFound(new { error = "Source archive was not found." });
     }
 
+    if (candidate.ReviewDecision != ReviewDecision.Pending)
+    {
+        if (candidate.ReviewDecision != request.Decision)
+        {
+            return Results.Ok(new ReviewNotificationResponse(false, false, false, candidate.ReviewDecision));
+        }
+
+        if (ingestion.WorkflowInstanceId.StartsWith("ingest-v2-", StringComparison.Ordinal))
+        {
+            return Results.Ok(new ReviewNotificationResponse(false, true, true, candidate.ReviewDecision));
+        }
+
+        await workflowClient.RaiseEventAsync(
+            ingestion.WorkflowInstanceId,
+            MemoryIngestionWorkflow.ReviewEventName,
+            new ReviewSignal(candidate.Id, candidate.ReviewDecision),
+            cancellationToken);
+        return Results.Accepted(
+            $"/internal/workflows/{ingestion.WorkflowInstanceId}",
+            new ReviewNotificationResponse(true, true, true, candidate.ReviewDecision));
+    }
+
+    var isCurrentWorkflow = ingestion.WorkflowInstanceId.StartsWith("ingest-v2-", StringComparison.Ordinal);
+    if (isCurrentWorkflow)
+    {
+        await workflowClient.RaiseEventAsync(
+            ingestion.WorkflowInstanceId,
+            MemoryIngestionWorkflowV2.ReviewEventName,
+            new ReviewDecisionEvent(archiveId, candidate.Id, request.Decision, request.Reviewer.Trim()),
+            cancellationToken);
+
+        return Results.Accepted(
+            $"/internal/workflows/{ingestion.WorkflowInstanceId}",
+            new ReviewNotificationResponse(true, false, false, null));
+    }
+
+    // Existing V1 workflow histories cannot be rewritten to add a persistence activity.
+    // Keep their sync write-and-signal path so those already-waiting instances can finish.
+    try
+    {
+        await repository.ReviewCandidateAsync(
+            archiveId, candidate.Id, request.Decision, request.Reviewer.Trim(), cancellationToken);
+    }
+    catch (ReviewConflictException)
+    {
+        var current = await repository.GetCandidateAsync(candidate.Id, cancellationToken);
+        return Results.Ok(new ReviewNotificationResponse(
+            false, false, current?.ReviewDecision != ReviewDecision.Pending, current?.ReviewDecision));
+    }
+
     await workflowClient.RaiseEventAsync(
         ingestion.WorkflowInstanceId,
         MemoryIngestionWorkflow.ReviewEventName,
-        signal,
+        new ReviewSignal(candidate.Id, request.Decision),
         cancellationToken);
 
-    return Results.Accepted($"/internal/workflows/{ingestion.WorkflowInstanceId}");
+    return Results.Accepted(
+        $"/internal/workflows/{ingestion.WorkflowInstanceId}",
+        new ReviewNotificationResponse(true, false, true, request.Decision));
 });
 
 app.MapGet("/internal/workflows/{workflowInstanceId}", async (
@@ -129,3 +195,6 @@ static async Task<WorkflowState?> TryGetWorkflowStateAsync(
         return null;
     }
 }
+
+internal sealed record ReviewNotificationRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
+internal sealed record ReviewNotificationResponse(bool Accepted, bool AlreadyPersisted, bool ReviewPersisted, ReviewDecision? CurrentDecision);

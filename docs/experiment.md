@@ -163,3 +163,84 @@ The local runtime remains available after the final successful restart.
 The first milestone stops at a runnable local application with evidence-backed
 review and a proposed handoff. A fresh-session takeover and human visual
 acceptance remain later experiments.
+
+## Review persistence consistency follow-up (mwb-ea7.1)
+
+Implementation handoff on 2026-11-13, based on commit `a1b371a`. New imports use
+versioned `MemoryIngestionWorkflowV2` instances. Review requests prevalidate the
+candidate and any already-persisted conflict, then raise a reviewer-bearing Dapr
+external event. The workflow persists the candidate decision, one deterministic
+review-history record, and ingestion status together in an idempotent Marten
+activity. The API returns 202 with stable archive/candidate IDs only after the
+worker confirms the event was accepted; the UI polls for a bounded interval and
+leaves a pending/manual-refresh message if the decision is not yet visible.
+Same-decision retries are idempotent, and a concurrent conflicting decision is
+reported without failing the workflow.
+
+Existing `MemoryIngestionWorkflow` histories remain registered unchanged so
+Dapr can replay active V1 instances. Existing V1 ingestion records retain a
+compatibility path that writes through Marten before raising the old signal; a
+retry of the same decision re-raises the signal if the first notification was
+interrupted. If an old V1 record has no Dapr state, scheduling selects V1 again
+from its legacy workflow ID. New ingestion records use a versioned workflow ID
+and avoid this legacy path. The current runtime acceptance must identify any
+still-active V1 records and report them separately; the new automated test does
+not exercise Dapr workflow history.
+
+Automated checks on 2026-11-13:
+
+- The repository-supported `mise exec dotnet@10.0.401` SDK path was used for
+  final validation. An earlier temporary `/tmp` SDK workaround was unnecessary
+  and was removed; no system packages, global configuration, or repository SDK
+  pin were changed.
+- `dotnet build MemoryWorkbench.slnx` passed with zero warnings and errors.
+- `dotnet test MemoryWorkbench.slnx` passed all 7 core tests. The PostgreSQL
+  test skipped without its explicit connection setting.
+- The persistence integration test passed against a separate disposable,
+  loopback-only PostgreSQL 18.3 container using synthetic data. It serializes
+  the production `ReviewDecisionEvent` before a simulated process stop, reopens
+  Marten with the candidate still pending and no history, delivers the durable
+  event, then reopens again to verify original bytes, the candidate and workflow
+  ID, persisted decision/history, reviewed catalogue state, duplicate replay,
+  and explicit conflicting-decision behavior. Its cleanup drops only its
+  generated test schema; the container is stopped and removed afterwards.
+- `dotnet format MemoryWorkbench.slnx --verify-no-changes --no-restore` and
+  `git diff --check` passed.
+
+The automated persistence test exercises the durable event payload and Marten
+restart boundary, but does not embed a Dapr sidecar or replay Dapr workflow
+history. That integration boundary is covered by the local runtime acceptance
+below. Existing V1 histories remain a migration limitation: a V1 process failure
+after its Marten write but before notification still needs the same review request
+to be retried. The retained runtime contains no active V1 workflow in that state;
+its two V1 instances are already `Completed` and `Failed`, and all new imports use
+V2.
+
+### CTO runtime acceptance
+
+GoldenOriole ran the recovery boundary against the retained local Aspire runtime
+on 2026-11-13. Before the restart, the reviewed V1 source original hashed to
+`72e74b36f1d1aa46b4fd37a9e38bc572b76cbc58178467b5270e47b53a3669e7`
+and had 10 candidates (8 accepted and 2 rejected); the failed V1 source original
+hashed to `a4e54678ffcc21fb5b8e89f26ad975d3e07e9b282b211fdcf057f4ff49623e83`.
+After an exact-target AppHost stop and a normal project-owned restart, both
+original hashes, both workflow identities and states, and the reviewed candidate
+counts and decisions were unchanged.
+
+A distinct synthetic source then created V2 archive
+`4fa5a36150f03647bd82461458f3ee9df497f67c2964b1d03b8a428cc25a1ac8`.
+Its workflow was suspended through Dapr after extraction. Reviewing candidate
+`r1` returned HTTP 202 with stable IDs and `reviewPersisted: false`; Marten still
+showed the candidate pending. The worker was restarted while the event remained
+buffered, the workflow was resumed, and the accepted decision plus reviewer were
+then persisted. Repeating the same review returned HTTP 200 without a second
+history row; a conflicting rejection returned HTTP 409. The remaining candidates
+were accepted through the same API. Final state was 10 accepted candidates, 10
+new review-history rows, Marten ingestion `Reviewed`, and Dapr workflow
+`Completed`.
+
+This was an API/runtime acceptance, not a human visual browser pass. The in-app
+browser surface was unavailable in this session, so UI claims remain limited to
+source inspection and JavaScript syntax/behavior checks. Burst review events also
+drained much more slowly than the six-second UI polling window; `mwb-ea7.10`
+tracks a measured latency investigation while preserving the honest pending state.

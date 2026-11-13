@@ -25,6 +25,28 @@ public sealed class MemoryIngestionWorkflow : Workflow<string, string>
     }
 }
 
+public sealed class MemoryIngestionWorkflowV2 : Workflow<string, string>
+{
+    public const string WorkflowName = nameof(MemoryIngestionWorkflowV2);
+    public const string ReviewEventName = "candidate-reviewed";
+
+    public override async Task<string> RunAsync(WorkflowContext context, string archiveId)
+    {
+        await context.CallActivityAsync(nameof(ExtractSessionActivity), archiveId);
+        var pendingCount = await context.CallActivityAsync<int>(nameof(GetPendingCandidateCountActivity), archiveId);
+
+        while (pendingCount > 0)
+        {
+            var review = await context.WaitForExternalEventAsync<ReviewDecisionEvent>(ReviewEventName);
+            await context.CallActivityAsync(nameof(ApplyReviewDecisionActivity), review);
+            pendingCount = await context.CallActivityAsync<int>(nameof(GetPendingCandidateCountActivity), archiveId);
+        }
+
+        await context.CallActivityAsync(nameof(MarkReviewedActivity), archiveId);
+        return "All extracted candidates have a review decision.";
+    }
+}
+
 public sealed class ExtractSessionActivity(
     WorkbenchRepository repository,
     SessionFixtureParser parser,
@@ -57,6 +79,30 @@ public sealed class GetPendingCandidateCountActivity(WorkbenchRepository reposit
 {
     public override Task<int> RunAsync(WorkflowActivityContext context, string archiveId) =>
         repository.GetPendingCandidateCountAsync(archiveId, CancellationToken.None);
+}
+
+public sealed class ApplyReviewDecisionActivity(WorkbenchRepository repository)
+    : WorkflowActivity<ReviewDecisionEvent, bool>
+{
+    public override async Task<bool> RunAsync(WorkflowActivityContext context, ReviewDecisionEvent review)
+    {
+        try
+        {
+            await repository.ReviewCandidateAsync(
+                review.ArchiveId,
+                review.CandidateId,
+                review.Decision,
+                review.Reviewer,
+                CancellationToken.None);
+            return true;
+        }
+        catch (ReviewConflictException)
+        {
+            // A competing decision may win after the API precheck; the workflow must
+            // still recount pending candidates and complete consistently.
+            return false;
+        }
+    }
 }
 
 public sealed class MarkReviewedActivity(WorkbenchRepository repository)

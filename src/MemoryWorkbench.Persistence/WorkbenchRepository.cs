@@ -29,7 +29,7 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         {
             Id = archive.Id,
             ArchiveId = archive.Id,
-            WorkflowInstanceId = $"ingest-{archive.Id}",
+            WorkflowInstanceId = $"ingest-v2-{archive.Id}",
             Status = IngestionStatus.Archived,
             CreatedAtUtc = archive.ArchivedAtUtc,
             UpdatedAtUtc = archive.ArchivedAtUtc
@@ -174,6 +174,7 @@ public sealed class WorkbenchRepository(IDocumentStore store)
     }
 
     public async Task<KnowledgeCandidate> ReviewCandidateAsync(
+        string expectedArchiveId,
         string candidateId,
         ReviewDecision decision,
         string reviewer,
@@ -182,6 +183,11 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         await using var session = store.LightweightSession();
         var candidate = await session.LoadAsync<KnowledgeCandidate>(candidateId, cancellationToken)
             ?? throw new CandidateNotFoundException(candidateId);
+
+        if (candidate.ArchiveId != expectedArchiveId)
+        {
+            throw new CandidateNotFoundException(candidateId);
+        }
 
         if (candidate.ReviewDecision != ReviewDecision.Pending)
         {
@@ -229,7 +235,14 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         }
         catch (ConcurrencyException)
         {
-            throw new ReviewConflictException(candidateId, candidate.ReviewDecision);
+            await using var latestSession = store.QuerySession();
+            var latest = await latestSession.LoadAsync<KnowledgeCandidate>(candidateId, cancellationToken);
+            if (latest?.ArchiveId == expectedArchiveId && latest.ReviewDecision == decision)
+            {
+                return latest;
+            }
+
+            throw new ReviewConflictException(candidateId, latest?.ReviewDecision ?? candidate.ReviewDecision);
         }
 
         return reviewedCandidate;
