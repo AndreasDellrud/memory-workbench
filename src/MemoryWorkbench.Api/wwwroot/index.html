@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Memory Workbench</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #101512; color: #e8eee9; }
+    body { max-width: 1080px; margin: 0 auto; padding: 2rem 1.2rem 5rem; }
+    h1, h2, h3 { line-height: 1.2; } h1 { color: #a9e5bf; }
+    section, article { border: 1px solid #35453b; border-radius: 10px; padding: 1rem; margin: 1rem 0; background: #171f1a; }
+    button, input { font: inherit; padding: .55rem .8rem; border-radius: 6px; border: 1px solid #688174; }
+    button { cursor: pointer; background: #b7edc7; color: #102015; font-weight: 650; }
+    button.secondary { background: transparent; color: #d8e7dc; } button:disabled { opacity: .55; cursor: wait; }
+    a { color: #9bd6fa; } .muted { color: #acbbb0; } .error { color: #ffb6aa; white-space: pre-wrap; }
+    .row { display:flex; gap:1rem; flex-wrap:wrap; align-items:center; } .pill { border:1px solid #688174; border-radius:20px; padding:.1rem .55rem; font-size:.85rem; }
+    .candidate { border-left: 3px solid #688174; padding-left: 1rem; } .candidate[data-status="Accepted"] { border-color:#83d99d; }
+    .candidate[data-status="Rejected"] { border-color:#df8f82; } .candidate[data-status="Pending"] { border-color:#e4ca74; }
+    pre { overflow:auto; background:#0c100e; padding:1rem; border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; }
+    label { display:block; margin:.5rem 0; } small { color:#b6c5bb; }
+  </style>
+</head>
+<body>
+  <header><h1>Memory Workbench</h1><p class="muted">Synthetic source archive, evidence-linked candidates, explicit review and proposed handoff.</p></header>
+  <section>
+    <h2>Import a synthetic session</h2>
+    <p>The first milestone accepts only <code>memory-workbench-synthetic-session-v1</code> JSON fixtures. Source text is treated as untrusted evidence; it is never executed.</p>
+    <form id="upload"><input type="file" name="source" accept="application/json,.json" required><button>Archive and process</button></form>
+    <p id="upload-message" role="status" class="muted"></p>
+  </section>
+  <section><div class="row"><h2>Sources</h2><button id="refresh" class="secondary">Refresh</button></div><div id="sources" class="muted">Loading…</div></section>
+  <main id="detail"></main>
+  <script>
+    const sources = document.querySelector('#sources');
+    const detail = document.querySelector('#detail');
+    const uploadMessage = document.querySelector('#upload-message');
+    const esc = value => String(value ?? '—');
+    async function request(url, options) {
+      const response = await fetch(url, options);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || body.schedulingFailure || body.notificationFailure || `${response.status} ${response.statusText}`);
+      return body;
+    }
+    async function refresh() {
+      try {
+        const rows = await request('/api/dashboard');
+        sources.replaceChildren();
+        if (!rows.length) { sources.textContent = 'No sources archived yet.'; return; }
+        for (const row of rows) {
+          const card = document.createElement('article');
+          const title = document.createElement('h3'); title.textContent = row.sourceId || row.archiveId.slice(0, 16);
+          const summary = document.createElement('p'); summary.textContent = `${row.project || 'Unparsed source'} · ${row.status} · ${row.candidateCount} candidates · workflow ${row.workflow.status}`;
+          const open = document.createElement('button'); open.textContent = 'Review source'; open.onclick = () => showSource(row.archiveId);
+          card.append(title, summary);
+          if (row.failure) { const failure = document.createElement('p'); failure.className='error'; failure.textContent = `Processing failed: ${row.failure}`; card.append(failure); }
+          card.append(open); sources.append(card);
+        }
+      } catch (error) { sources.textContent = `Could not load sources: ${error.message}`; }
+    }
+    function field(label, value) { const p=document.createElement('p'); const strong=document.createElement('strong'); strong.textContent=`${label}: `; p.append(strong, document.createTextNode(esc(value))); return p; }
+    async function showSource(id) {
+      detail.replaceChildren(); const section=document.createElement('section'); section.textContent='Loading source…'; detail.append(section);
+      try {
+        const [status,candidates,handoff]=await Promise.all([
+          request(`/api/sources/${id}/status`), request(`/api/sources/${id}/candidates`), request(`/api/sources/${id}/handoff`)
+        ]);
+        section.replaceChildren();
+        const heading=document.createElement('h2'); heading.textContent=`${status.sourceId} · ${status.project}`; section.append(heading);
+        section.append(field('Source format',status.sourceFormat),field('Synthetic',status.synthetic),field('Ingestion status',status.status),field('Workflow status',status.workflow.status));
+        const original=document.createElement('a'); original.href=`/api/sources/${id}/original`; original.textContent='Download preserved original'; section.append(original);
+        const h=document.createElement('h2'); h.textContent='Proposed handoff'; detail.append(h);
+        const handoffCard=document.createElement('article'); handoffCard.append(field('Acceptance',handoff.acceptanceState),field('Scope',handoff.scope),field('Uncertainty',handoff.uncertainty));
+        handoffCard.append(field('Mail delivery evidence',handoff.mail.deliveryEvidence.length),field('Mail receipt evidence',handoff.mail.receiptEvidence.length),field('Acknowledgment evidence',handoff.mail.acknowledgmentEvidence.length),field('Accepted ownership',handoff.mail.ownershipAccepted));
+        handoffCard.append(field('Owner pause',handoff.ownerPause.state)); detail.append(handoffCard);
+        const findingsTitle=document.createElement('h2'); findingsTitle.textContent=`Reviewed findings (${handoff.findings.length})`; detail.append(findingsTitle);
+        const accepted=handoff.findings;
+        if (!accepted.length) { const p=document.createElement('p'); p.className='muted'; p.textContent='No accepted findings yet.'; detail.append(p); }
+        for (const item of accepted) detail.append(candidateCard(item));
+        const candidatesHeading=document.createElement('h2'); candidatesHeading.textContent=`Candidates for review (${candidates.length})`; detail.append(candidatesHeading);
+        for (const item of candidates) detail.append(candidateCard(item, true));
+      } catch (error) { section.className='error'; section.textContent=`Could not load source: ${error.message}`; }
+    }
+    function candidateCard(item, canReview=false) {
+      const card=document.createElement('article'); card.className='candidate'; card.dataset.status=item.reviewDecision;
+      const heading=document.createElement('h3'); heading.textContent=`${item.category} · ${item.reviewDecision} · ${item.validity}`; card.append(heading);
+      card.append(field('From',`${item.actor} · record ${item.sourceRecordId} · sequence ${item.sourceSequence}`));
+      const text=document.createElement('pre'); text.textContent=item.text; card.append(text);
+      if (item.reportedTestPassed !== null && item.reportedTestPassed !== undefined) card.append(field('Reported test result',item.reportedTestPassed ? 'passed' : 'failed'));
+      if (item.revision) card.append(field('Source revision',item.revision));
+      if (item.messageId) card.append(field('Mail message',item.messageId));
+      const evidence=document.createElement('a'); evidence.href=item.evidenceLink; evidence.target='_blank'; evidence.rel='noreferrer'; evidence.textContent=`Open source evidence (${item.evidenceRecordIds.join(', ')})`; card.append(evidence);
+      if (item.supersededByCandidateIds?.length) card.append(field('Superseded by',item.supersededByCandidateIds.join(', ')));
+      if (item.supersedesCandidateIds?.length) card.append(field('Supersedes',item.supersedesCandidateIds.join(', ')));
+      if (canReview && item.reviewDecision==='Pending') {
+        const row=document.createElement('div'); row.className='row';
+        for (const decision of ['Accepted','Rejected']) { const button=document.createElement('button'); button.textContent=decision; button.className=decision==='Rejected'?'secondary':''; button.onclick=()=>review(item.id,decision,button); row.append(button); }
+        card.append(row);
+      }
+      return card;
+    }
+    async function review(id, decision, button) {
+      button.disabled=true;
+      try {
+        const result=await request('/api/candidates/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidateId:id,decision,reviewer:'local-reviewer'})});
+        if (!result.workflowNotificationQueued) uploadMessage.textContent='Review saved, but the workflow notification failed. Retry this same decision after the worker is available.';
+        await refresh(); await showSource(result.candidate.archiveId);
+      } catch (error) { button.disabled=false; uploadMessage.textContent=`Review failed: ${error.message}`; }
+    }
+    document.querySelector('#upload').addEventListener('submit',async event=>{
+      event.preventDefault(); const button=event.currentTarget.querySelector('button'); button.disabled=true; uploadMessage.textContent='Archiving source…';
+      try { const {token}=await request('/api/antiforgery'); const result=await request('/api/imports',{method:'POST',headers:{'RequestVerificationToken':token},body:new FormData(event.currentTarget)}); uploadMessage.textContent=`Archived ${result.archiveId}; workflow ${result.workflowStatus}. Original bytes preserved.`; event.currentTarget.reset(); await refresh(); await showSource(result.archiveId); }
+      catch(error) { uploadMessage.textContent=`Import request ended with: ${error.message}. The response includes an archive id when archiving succeeded; refresh to inspect it.`; await refresh(); }
+      finally { button.disabled=false; }
+    });
+    document.querySelector('#refresh').onclick=refresh;
+    refresh();
+  </script>
+</body>
+</html>

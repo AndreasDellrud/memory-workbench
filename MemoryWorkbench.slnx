@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MemoryWorkbench.Api/MemoryWorkbench.Api.csproj" />
+    <Project Path="src/MemoryWorkbench.AppHost/MemoryWorkbench.AppHost.csproj" />
+    <Project Path="src/MemoryWorkbench.Core/MemoryWorkbench.Core.csproj" />
+    <Project Path="src/MemoryWorkbench.Persistence/MemoryWorkbench.Persistence.csproj" />
+    <Project Path="src/MemoryWorkbench.Worker/MemoryWorkbench.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MemoryWorkbench.Core.Tests/MemoryWorkbench.Core.Tests.csproj" />
+  </Folder>
+</Solution>

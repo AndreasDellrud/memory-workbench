@@ -1,0 +1,24 @@
+using JasperFx;
+using Marten;
+using MemoryWorkbench.Core;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace MemoryWorkbench.Persistence;
+
+public static class WorkbenchPersistenceExtensions
+{
+    public static IServiceCollection AddWorkbenchPersistence(this IServiceCollection services)
+    {
+        services.AddMarten(options =>
+        {
+            options.DatabaseSchemaName = "memory_workbench";
+            options.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
+            options.Schema.For<KnowledgeCandidate>().UseOptimisticConcurrency(true);
+        })
+        .UseLightweightSessions()
+        .UseNpgsqlDataSource();
+
+        services.AddScoped<WorkbenchRepository>();
+        return services;
+    }
+}

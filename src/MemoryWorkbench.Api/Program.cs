@@ -1,0 +1,319 @@
+using System.Security.Cryptography;
+using System.Text.Json.Serialization;
+using Dapr.Client;
+using MemoryWorkbench.Core;
+using MemoryWorkbench.Persistence;
+
+const string workerAppId = "memory-workbench-worker";
+const long maximumSourceBytes = 1_048_576;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.AddNpgsqlDataSource("workbench");
+builder.Services.AddWorkbenchPersistence();
+builder.Services.AddSingleton<SessionFixtureParser>();
+builder.Services.AddSingleton<HandoffComposer>();
+builder.Services.AddAntiforgery();
+builder.Services.ConfigureHttpJsonOptions(options =>
+    options.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+builder.Services.AddDaprClient();
+
+var app = builder.Build();
+app.UseDefaultFiles();
+app.UseStaticFiles();
+app.UseAntiforgery();
+app.MapGet("/api/antiforgery", (Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, HttpContext context) =>
+    Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
+app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
+
+app.MapGet("/api/dashboard", async (
+    WorkbenchRepository repository,
+    DaprClient daprClient,
+    CancellationToken cancellationToken) =>
+{
+    var imports = await repository.GetIngestionsAsync(cancellationToken);
+    var rows = await Task.WhenAll(imports.Select(async ingestion => new
+    {
+        ingestion.ArchiveId,
+        ingestion.WorkflowInstanceId,
+        ingestion.SourceId,
+        ingestion.Project,
+        ingestion.SourceFormat,
+        ingestion.Synthetic,
+        status = ingestion.Status.ToString(),
+        ingestion.CandidateCount,
+        ingestion.Failure,
+        workflow = await TryGetWorkflowStatusAsync(daprClient, ingestion.WorkflowInstanceId, cancellationToken)
+    }));
+    return Results.Ok(rows);
+});
+
+app.MapPost("/api/imports", async (
+    IFormFile? source,
+    WorkbenchRepository repository,
+    DaprClient daprClient,
+    CancellationToken cancellationToken) =>
+{
+    if (source is null || source.Length == 0)
+    {
+        return Results.BadRequest(new { error = "Choose a non-empty JSON source file." });
+    }
+
+    if (source.Length > maximumSourceBytes)
+    {
+        return Results.BadRequest(new { error = $"Source files must be at most {maximumSourceBytes} bytes." });
+    }
+
+    await using var memory = new MemoryStream((int)source.Length);
+    await source.CopyToAsync(memory, cancellationToken);
+    var bytes = memory.ToArray();
+    var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+    var archive = new SourceArchive
+    {
+        Id = hash,
+        Sha256 = hash,
+        FileName = Path.GetFileName(source.FileName),
+        ContentType = string.IsNullOrWhiteSpace(source.ContentType) ? "application/octet-stream" : source.ContentType,
+        OriginalBytes = bytes,
+        ArchivedAtUtc = DateTimeOffset.UtcNow
+    };
+
+    var stored = await repository.ArchiveAsync(archive, cancellationToken);
+    try
+    {
+        var schedule = await daprClient.InvokeMethodAsync<ScheduleWorkflowRequest, ScheduleWorkflowResponse>(
+            HttpMethod.Post,
+            workerAppId,
+            $"internal/imports/{hash}/schedule",
+            new ScheduleWorkflowRequest(hash),
+            cancellationToken);
+
+        return Results.Accepted($"/api/sources/{hash}/status", new
+        {
+            archiveId = hash,
+            duplicate = !stored.Created,
+            originalBytesPreserved = true,
+            workflowInstanceId = schedule.WorkflowInstanceId,
+            workflowStatus = schedule.WorkflowStatus
+        });
+    }
+    catch (Exception exception)
+    {
+        return Results.Json(new
+        {
+            archiveId = hash,
+            duplicate = !stored.Created,
+            originalBytesPreserved = true,
+            schedulingFailure = exception.Message,
+            retry = "Upload the same file again to retry scheduling; its source archive is content-addressed."
+        }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+});
+
+app.MapGet("/api/sources/{archiveId}/status", async (
+    string archiveId,
+    WorkbenchRepository repository,
+    DaprClient daprClient,
+    CancellationToken cancellationToken) =>
+{
+    var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
+    if (ingestion is null)
+    {
+        return Results.NotFound();
+    }
+
+    return Results.Ok(new
+    {
+        ingestion.ArchiveId,
+        ingestion.WorkflowInstanceId,
+        ingestion.SourceId,
+        ingestion.Project,
+        ingestion.SourceFormat,
+        ingestion.Synthetic,
+        status = ingestion.Status.ToString(),
+        ingestion.CandidateCount,
+        ingestion.Failure,
+        workflow = await TryGetWorkflowStatusAsync(daprClient, ingestion.WorkflowInstanceId, cancellationToken)
+    });
+});
+
+app.MapGet("/api/sources/{archiveId}/candidates", async (
+    string archiveId,
+    WorkbenchRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
+    return ingestion is null
+        ? Results.NotFound()
+        : Results.Ok(await repository.GetCandidatesAsync(archiveId, cancellationToken));
+});
+
+app.MapGet("/api/sources/{archiveId}/findings", async (
+    string archiveId,
+    WorkbenchRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
+    if (ingestion is null)
+    {
+        return Results.NotFound();
+    }
+
+    var candidates = await repository.GetCandidatesAsync(archiveId, cancellationToken);
+    return Results.Ok(candidates.Where(candidate => candidate.ReviewDecision == ReviewDecision.Accepted));
+});
+
+app.MapGet("/api/sources/{archiveId}/handoff", async (
+    string archiveId,
+    WorkbenchRepository repository,
+    HandoffComposer composer,
+    CancellationToken cancellationToken) =>
+{
+    var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
+    if (ingestion is null)
+    {
+        return Results.NotFound();
+    }
+
+    if (ingestion.SourceId is null || ingestion.Project is null || ingestion.SourceFormat is null || ingestion.Synthetic is null)
+    {
+        return Results.Conflict(new { error = "The source has not produced a valid session yet." });
+    }
+
+    var candidates = await repository.GetCandidatesAsync(archiveId, cancellationToken);
+    var source = new HandoffSource(archiveId, ingestion.SourceId, ingestion.Project, ingestion.SourceFormat, ingestion.Synthetic.Value);
+    return Results.Ok(composer.Compose(source, candidates));
+});
+
+app.MapGet("/api/sources/{archiveId}/evidence/{recordId}", async (
+    string archiveId,
+    string recordId,
+    WorkbenchRepository repository,
+    SessionFixtureParser parser,
+    CancellationToken cancellationToken) =>
+{
+    var archive = await repository.GetArchiveAsync(archiveId, cancellationToken);
+    if (archive is null)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        var source = parser.Parse(archive.OriginalBytes);
+        var record = source.Records.SingleOrDefault(item => item.Id == recordId);
+        return record is null
+            ? Results.NotFound()
+            : Results.Ok(new
+            {
+                archiveId,
+                source.SourceId,
+                source.Project,
+                source.Format,
+                record.Id,
+                record.Sequence,
+                record.Actor,
+                record.Kind,
+                record.Text,
+                record.References
+            });
+    }
+    catch (SourceFormatException exception)
+    {
+        return Results.UnprocessableEntity(new { error = exception.Message });
+    }
+});
+
+app.MapGet("/api/sources/{archiveId}/original", async (
+    string archiveId,
+    WorkbenchRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var archive = await repository.GetArchiveAsync(archiveId, cancellationToken);
+    return archive is null
+        ? Results.NotFound()
+        : Results.File(archive.OriginalBytes, archive.ContentType, archive.FileName, enableRangeProcessing: false);
+});
+
+app.MapPost("/api/candidates/review", async (
+    ReviewRequest request,
+    WorkbenchRepository repository,
+    DaprClient daprClient,
+    CancellationToken cancellationToken) =>
+{
+    if (request.Decision is not ReviewDecision.Accepted and not ReviewDecision.Rejected)
+    {
+        return Results.BadRequest(new { error = "A candidate must be explicitly accepted or rejected." });
+    }
+
+    if (string.IsNullOrWhiteSpace(request.Reviewer) || request.Reviewer.Length > 128)
+    {
+        return Results.BadRequest(new { error = "Reviewer must contain between 1 and 128 characters." });
+    }
+
+    KnowledgeCandidate candidate;
+    try
+    {
+        candidate = await repository.ReviewCandidateAsync(
+            request.CandidateId,
+            request.Decision,
+            request.Reviewer.Trim(),
+            cancellationToken);
+    }
+    catch (CandidateNotFoundException exception)
+    {
+        return Results.NotFound(new { error = exception.Message });
+    }
+    catch (ReviewConflictException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+
+    var signal = new ReviewSignal(candidate.Id, candidate.ReviewDecision);
+    try
+    {
+        await daprClient.InvokeMethodAsync(
+            HttpMethod.Post,
+            workerAppId,
+            $"internal/imports/{candidate.ArchiveId}/review-notification",
+            signal,
+            cancellationToken);
+        return Results.Ok(new { candidate, workflowNotificationQueued = true });
+    }
+    catch (Exception exception)
+    {
+        return Results.Json(new
+        {
+            candidate,
+            workflowNotificationQueued = false,
+            reviewWasRecorded = true,
+            retry = "Repeat this same review decision to enqueue the workflow notification again.",
+            notificationFailure = exception.Message
+        }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+});
+
+app.Run();
+
+static async Task<object> TryGetWorkflowStatusAsync(
+    DaprClient daprClient,
+    string workflowInstanceId,
+    CancellationToken cancellationToken)
+{
+    try
+    {
+        return await daprClient.InvokeMethodAsync<WorkflowStatusResponse>(
+            HttpMethod.Get,
+            workerAppId,
+            $"internal/workflows/{workflowInstanceId}",
+            cancellationToken);
+    }
+    catch (Exception exception)
+    {
+        return new { status = "Unavailable", detail = exception.Message };
+    }
+}
+
+internal sealed record ScheduleWorkflowRequest(string ArchiveId);
+internal sealed record ScheduleWorkflowResponse(string ArchiveId, string WorkflowInstanceId, bool WorkflowExists, string WorkflowStatus);
+internal sealed record WorkflowStatusResponse(bool Exists, string Status, DateTimeOffset? CreatedAt, DateTimeOffset? LastUpdatedAt, string? Failure);
+internal sealed record ReviewRequest(string CandidateId, ReviewDecision Decision, string Reviewer);

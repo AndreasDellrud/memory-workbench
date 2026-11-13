@@ -1,0 +1,70 @@
+using Dapr.Workflow;
+using MemoryWorkbench.Core;
+using MemoryWorkbench.Persistence;
+
+namespace MemoryWorkbench.Worker;
+
+public sealed class MemoryIngestionWorkflow : Workflow<string, string>
+{
+    public const string WorkflowName = nameof(MemoryIngestionWorkflow);
+    public const string ReviewEventName = "candidate-reviewed";
+
+    public override async Task<string> RunAsync(WorkflowContext context, string archiveId)
+    {
+        await context.CallActivityAsync(nameof(ExtractSessionActivity), archiveId);
+        var pendingCount = await context.CallActivityAsync<int>(nameof(GetPendingCandidateCountActivity), archiveId);
+
+        while (pendingCount > 0)
+        {
+            await context.WaitForExternalEventAsync<ReviewSignal>(ReviewEventName);
+            pendingCount = await context.CallActivityAsync<int>(nameof(GetPendingCandidateCountActivity), archiveId);
+        }
+
+        await context.CallActivityAsync(nameof(MarkReviewedActivity), archiveId);
+        return "All extracted candidates have a review decision.";
+    }
+}
+
+public sealed class ExtractSessionActivity(
+    WorkbenchRepository repository,
+    SessionFixtureParser parser,
+    FixtureCandidateExtractor extractor)
+    : WorkflowActivity<string, int>
+{
+    public override async Task<int> RunAsync(WorkflowActivityContext context, string archiveId)
+    {
+        await repository.SetProcessingAsync(archiveId, CancellationToken.None);
+        var archive = await repository.GetArchiveAsync(archiveId, CancellationToken.None)
+            ?? throw new InvalidOperationException($"Archived source '{archiveId}' was not found.");
+
+        try
+        {
+            var source = parser.Parse(archive.OriginalBytes);
+            var candidates = extractor.Extract(source, archiveId);
+            await repository.StoreCandidatesAsync(archiveId, source, candidates, CancellationToken.None);
+            return candidates.Count;
+        }
+        catch (SourceFormatException exception)
+        {
+            await repository.SetFailedAsync(archiveId, exception.Message, CancellationToken.None);
+            throw;
+        }
+    }
+}
+
+public sealed class GetPendingCandidateCountActivity(WorkbenchRepository repository)
+    : WorkflowActivity<string, int>
+{
+    public override Task<int> RunAsync(WorkflowActivityContext context, string archiveId) =>
+        repository.GetPendingCandidateCountAsync(archiveId, CancellationToken.None);
+}
+
+public sealed class MarkReviewedActivity(WorkbenchRepository repository)
+    : WorkflowActivity<string, string>
+{
+    public override async Task<string> RunAsync(WorkflowActivityContext context, string archiveId)
+    {
+        await repository.SetReviewedAsync(archiveId, CancellationToken.None);
+        return "Reviewed";
+    }
+}
