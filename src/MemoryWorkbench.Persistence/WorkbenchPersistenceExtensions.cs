@@ -16,6 +16,7 @@ public static class WorkbenchPersistenceExtensions
             options.Schema.For<KnowledgeCandidate>().UseOptimisticConcurrency(true);
             options.Schema.For<AgentMemoryRecord>().UseOptimisticConcurrency(true);
             options.Schema.For<MemoryMaintenanceRun>().UseOptimisticConcurrency(true);
+            options.Schema.For<MemoryVerificationAssessment>();
         })
         .UseLightweightSessions()
         .UseNpgsqlDataSource();

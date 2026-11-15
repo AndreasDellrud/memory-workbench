@@ -142,6 +142,17 @@ app.MapGet("/api/memory-maintenance/runs", async (
     return Results.Ok(await repository.GetMaintenanceRunsAsync(project.Trim(), cancellationToken));
 });
 
+app.MapGet("/api/memory/{memoryId}/verification-assessments", async (
+    string memoryId,
+    AgentMemoryRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var memory = await repository.GetAsync(memoryId, cancellationToken);
+    return memory is null
+        ? Results.NotFound()
+        : Results.Ok(await repository.GetVerificationAssessmentsAsync(memoryId, cancellationToken));
+});
+
 app.MapPost("/api/memory/{memoryId}/maintenance", async (
     string memoryId,
     MaintenanceRetryRequest request,
@@ -157,12 +168,16 @@ app.MapPost("/api/memory/{memoryId}/maintenance", async (
 
     try
     {
-        var outcome = await coordinator.RetryMaintenanceAsync(memory, request.MaxItems, cancellationToken);
+        var outcome = await coordinator.RetryMaintenanceAsync(
+            memory,
+            request.MaxItems,
+            request.AttemptId,
+            cancellationToken);
         return outcome.MaintenanceQueued
             ? Results.Accepted($"/api/memory/{memory.Id}", outcome)
             : Results.Json(outcome, statusCode: StatusCodes.Status503ServiceUnavailable);
     }
-    catch (ArgumentOutOfRangeException exception)
+    catch (ArgumentException exception)
     {
         return Results.BadRequest(new { error = exception.Message });
     }
@@ -478,4 +493,6 @@ internal sealed record WorkflowStatusResponse(bool Exists, string Status, DateTi
 internal sealed record ReviewRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
 internal sealed record ReviewNotificationRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
 internal sealed record ReviewNotificationResponse(bool Accepted, bool AlreadyPersisted, bool ReviewPersisted, ReviewDecision? CurrentDecision);
-internal sealed record MaintenanceRetryRequest(int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);
+internal sealed record MaintenanceRetryRequest(
+    string AttemptId,
+    int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);

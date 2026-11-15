@@ -10,6 +10,236 @@ namespace MemoryWorkbench.Persistence.Tests;
 public sealed class MemoryContinuityRecoveryTests
 {
     [PostgreSqlFact]
+    public async Task Trusted_verification_assessment_is_atomic_and_idempotent_with_maintenance()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")!;
+        var schemaName = $"mwb_trusted_verification_{Guid.NewGuid():N}";
+        var project = "/synthetic/trusted-verifier-persistence";
+        var now = DateTimeOffset.UtcNow;
+
+        try
+        {
+            using var store = OpenStore(connectionString, schemaName);
+            await store.Storage.Database.ApplyAllConfiguredChangesToDatabaseAsync();
+            var repository = new AgentMemoryRepository(store);
+            var claim = (await repository.SubmitAsync(
+                Submission("trusted-claim", project),
+                now,
+                CancellationToken.None)).Memory;
+            var reportSubmission = new AgentMemorySubmission
+            {
+                SubmissionId = "trusted-report",
+                Project = project,
+                Text = "The trusted artifact supports the claim.",
+                SubmittedBy = "synthetic-agent",
+                Kind = AgentMemoryKind.VerificationEvidence,
+                Evidence = new MemoryEvidence
+                {
+                    SourceType = "trusted-synthetic-artifact",
+                    SourceId = "artifact-1",
+                    Locator = "checks/1"
+                },
+                RelatedMemoryId = claim.Id,
+                VerificationOutcome = VerificationOutcome.Supports
+            };
+            var report = (await repository.SubmitAsync(reportSubmission, now, CancellationToken.None)).Memory;
+            var planner = new MemoryMaintenancePlanner();
+            await repository.RunMaintenanceAsync(
+                new MemoryMaintenanceCommand("curator-trusted", project, MaintenanceRole.Curator, 10, now),
+                planner,
+                CancellationToken.None);
+            var examination = new TrustedVerificationExamination
+            {
+                ReportMemoryId = report.Id,
+                TargetMemoryId = claim.Id,
+                Status = VerificationExaminationStatus.Examined,
+                Outcome = VerificationOutcome.Supports,
+                VerifierIdentity = "trusted-fixture-verifier",
+                Evidence = report.Evidence,
+                ArtifactSha256 = new string('b', 64),
+                TargetContentSha256 = TrustedVerificationIdentity.ClaimContentSha256(claim.Text),
+                VerifierPolicyVersion = "trusted-fixture-policy/v1",
+                ExaminedAtUtc = now,
+                Explanation = "Authorized synthetic artifact was examined."
+            };
+            var command = new MemoryMaintenanceCommand(
+                "verifier-trusted",
+                project,
+                MaintenanceRole.Verifier,
+                10,
+                now);
+
+            var run = await repository.RunMaintenanceAsync(command, planner, [examination], CancellationToken.None);
+            var replay = await repository.RunMaintenanceAsync(command, planner, [examination], CancellationToken.None);
+
+            Assert.Equal(run.CompletedAtUtc, replay.CompletedAtUtc);
+            Assert.Equal(MemoryVerification.Supported, (await repository.GetAsync(claim.Id, CancellationToken.None))?.Verification);
+            var assessment = Assert.Single(await repository.GetVerificationAssessmentsAsync(claim.Id, CancellationToken.None));
+            Assert.Equal(examination.VerifierIdentity, assessment.VerifierIdentity);
+            Assert.Equal(examination.Evidence.Locator, assessment.Evidence.Locator);
+            Assert.Equal(examination.ArtifactSha256, assessment.ArtifactSha256);
+        }
+        finally
+        {
+            await DropSchemaAsync(connectionString, schemaName);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task Concurrent_support_and_refute_preserve_both_assessments_and_finish_contested()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")!;
+        var schemaName = $"mwb_trusted_verification_race_{Guid.NewGuid():N}";
+        var project = "/synthetic/trusted-verifier-race";
+        var now = DateTimeOffset.UtcNow;
+
+        try
+        {
+            using var storeA = OpenStore(connectionString, schemaName);
+            await storeA.Storage.Database.ApplyAllConfiguredChangesToDatabaseAsync();
+            using var storeB = OpenStore(connectionString, schemaName);
+            var repositoryA = new AgentMemoryRepository(storeA);
+            var repositoryB = new AgentMemoryRepository(storeB);
+            var claim = (await repositoryA.SubmitAsync(
+                Submission("contested-claim", project),
+                now,
+                CancellationToken.None)).Memory;
+            var support = (await repositoryA.SubmitAsync(
+                VerificationSubmission("support-report", project, claim.Id, VerificationOutcome.Supports, "artifact-support"),
+                now.AddSeconds(1),
+                CancellationToken.None)).Memory;
+            var refute = (await repositoryA.SubmitAsync(
+                VerificationSubmission("refute-report", project, claim.Id, VerificationOutcome.Refutes, "artifact-refute"),
+                now.AddSeconds(2),
+                CancellationToken.None)).Memory;
+            var planner = new MemoryMaintenancePlanner();
+            await repositoryA.RunMaintenanceAsync(
+                new MemoryMaintenanceCommand("curator-contested", project, MaintenanceRole.Curator, 10, now.AddMinutes(1)),
+                planner,
+                CancellationToken.None);
+            var supportExamination = Examination(claim, support, VerificationOutcome.Supports, 'c');
+            var refuteExamination = Examination(claim, refute, VerificationOutcome.Refutes, 'd');
+
+            var runs = await Task.WhenAll(
+                repositoryA.RunMaintenanceAsync(
+                    new MemoryMaintenanceCommand("verifier-support", project, MaintenanceRole.Verifier, 10, now.AddMinutes(2)),
+                    planner,
+                    [supportExamination],
+                    CancellationToken.None),
+                repositoryB.RunMaintenanceAsync(
+                    new MemoryMaintenanceCommand("verifier-refute", project, MaintenanceRole.Verifier, 10, now.AddMinutes(2)),
+                    planner,
+                    [refuteExamination],
+                    CancellationToken.None));
+
+            Assert.Equal(2, runs.Select(run => run.Id).Distinct(StringComparer.Ordinal).Count());
+            var finalClaim = await repositoryA.GetAsync(claim.Id, CancellationToken.None);
+            Assert.Equal(MemoryLifecycle.Disputed, finalClaim?.Lifecycle);
+            Assert.Equal(MemoryVerification.Contested, finalClaim?.Verification);
+            var assessments = await repositoryA.GetVerificationAssessmentsAsync(claim.Id, CancellationToken.None);
+            Assert.Equal(2, assessments.Count);
+            Assert.Equal(
+                [VerificationOutcome.Supports, VerificationOutcome.Refutes],
+                assessments.Select(assessment => assessment.Outcome).Order().ToArray());
+        }
+        finally
+        {
+            await DropSchemaAsync(connectionString, schemaName);
+        }
+    }
+
+    [PostgreSqlFact]
+    public async Task Concurrent_unavailable_attempts_recompute_the_durable_limit_before_commit()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")!;
+        var schemaName = $"mwb_unavailable_race_{Guid.NewGuid():N}";
+        var project = "/synthetic/unavailable-race";
+        var now = DateTimeOffset.UtcNow;
+
+        try
+        {
+            using var storeA = OpenStore(connectionString, schemaName);
+            await storeA.Storage.Database.ApplyAllConfiguredChangesToDatabaseAsync();
+            using var storeB = OpenStore(connectionString, schemaName);
+            var repositoryA = new AgentMemoryRepository(storeA);
+            var repositoryB = new AgentMemoryRepository(storeB);
+            var claim = (await repositoryA.SubmitAsync(
+                Submission("unavailable-claim", project),
+                now,
+                CancellationToken.None)).Memory;
+            var report = (await repositoryA.SubmitAsync(
+                VerificationSubmission("unavailable-report", project, claim.Id, VerificationOutcome.Supports, "missing-artifact"),
+                now.AddSeconds(1),
+                CancellationToken.None)).Memory;
+            var planner = new MemoryMaintenancePlanner();
+            await repositoryA.RunMaintenanceAsync(
+                new MemoryMaintenanceCommand("curator-unavailable", project, MaintenanceRole.Curator, 10, now.AddMinutes(1)),
+                planner,
+                CancellationToken.None);
+            var unavailable = UnavailableExamination(claim, report);
+            await repositoryA.RunMaintenanceAsync(
+                new MemoryMaintenanceCommand(
+                    "verifier-unavailable-1",
+                    project,
+                    MaintenanceRole.Verifier,
+                    10,
+                    now.AddMinutes(2),
+                    report.Id),
+                planner,
+                [unavailable],
+                CancellationToken.None);
+            await repositoryA.RunMaintenanceAsync(
+                new MemoryMaintenanceCommand(
+                    "verifier-unavailable-2",
+                    project,
+                    MaintenanceRole.Verifier,
+                    10,
+                    now.AddMinutes(3),
+                    report.Id),
+                planner,
+                [unavailable],
+                CancellationToken.None);
+
+            await Task.WhenAll(
+                repositoryA.RunMaintenanceAsync(
+                    new MemoryMaintenanceCommand(
+                        "verifier-unavailable-race-a",
+                        project,
+                        MaintenanceRole.Verifier,
+                        10,
+                        now.AddMinutes(4),
+                        report.Id),
+                    planner,
+                    [unavailable],
+                    CancellationToken.None),
+                repositoryB.RunMaintenanceAsync(
+                    new MemoryMaintenanceCommand(
+                        "verifier-unavailable-race-b",
+                        project,
+                        MaintenanceRole.Verifier,
+                        10,
+                        now.AddMinutes(4),
+                        report.Id),
+                    planner,
+                    [unavailable],
+                    CancellationToken.None));
+
+            var assessments = await repositoryA.GetVerificationAssessmentsAsync(report.Id, CancellationToken.None);
+            Assert.Equal(
+                TrustedVerificationPolicy.MaximumUnavailableAttemptsPerReport,
+                assessments.Count(assessment => assessment.Status == VerificationExaminationStatus.Unavailable));
+            Assert.Single(assessments, assessment => assessment.Status == VerificationExaminationStatus.Rejected);
+            Assert.Equal(
+                MemoryVerification.NotApplicable,
+                (await repositoryA.GetAsync(report.Id, CancellationToken.None))?.Verification);
+        }
+        finally
+        {
+            await DropSchemaAsync(connectionString, schemaName);
+        }
+    }
+
+    [PostgreSqlFact]
     public async Task Overlapping_project_maintenance_retries_optimistic_conflicts_and_completes_both_runs()
     {
         var connectionString = Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")!;
@@ -250,6 +480,64 @@ public sealed class MemoryContinuityRecoveryTests
         }
     };
 
+    private static AgentMemorySubmission VerificationSubmission(
+        string id,
+        string project,
+        string targetId,
+        VerificationOutcome outcome,
+        string artifactId) => new()
+        {
+            SubmissionId = id,
+            Project = project,
+            Text = $"Verification report {id}.",
+            SubmittedBy = "synthetic-agent",
+            Kind = AgentMemoryKind.VerificationEvidence,
+            Evidence = new MemoryEvidence
+            {
+                SourceType = "trusted-synthetic-artifact",
+                SourceId = artifactId,
+                Locator = $"checks/{artifactId}"
+            },
+            RelatedMemoryId = targetId,
+            VerificationOutcome = outcome
+        };
+
+    private static TrustedVerificationExamination Examination(
+        AgentMemoryRecord claim,
+        AgentMemoryRecord report,
+        VerificationOutcome outcome,
+        char artifactHashCharacter) => new()
+        {
+            ReportMemoryId = report.Id,
+            TargetMemoryId = claim.Id,
+            Status = VerificationExaminationStatus.Examined,
+            Outcome = outcome,
+            VerifierIdentity = "trusted-fixture-verifier",
+            Evidence = report.Evidence,
+            ArtifactSha256 = new string(artifactHashCharacter, 64),
+            TargetContentSha256 = TrustedVerificationIdentity.ClaimContentSha256(claim.Text),
+            VerifierPolicyVersion = "trusted-fixture-policy/v1",
+            ExaminedAtUtc = DateTimeOffset.UtcNow,
+            Explanation = "Authorized synthetic artifact was examined."
+        };
+
+    private static TrustedVerificationExamination UnavailableExamination(
+        AgentMemoryRecord claim,
+        AgentMemoryRecord report) => new()
+        {
+            ReportMemoryId = report.Id,
+            TargetMemoryId = claim.Id,
+            Status = VerificationExaminationStatus.Unavailable,
+            Outcome = null,
+            VerifierIdentity = "trusted-fixture-verifier",
+            Evidence = report.Evidence,
+            ArtifactSha256 = new string('e', 64),
+            TargetContentSha256 = TrustedVerificationIdentity.ClaimContentSha256(claim.Text),
+            VerifierPolicyVersion = "trusted-fixture-policy/v1",
+            ExaminedAtUtc = DateTimeOffset.UtcNow,
+            Explanation = "Authorized synthetic artifact was unavailable."
+        };
+
     private static OwnerMemoryCorrection OwnerCorrection(
         string submissionId,
         string targetMemoryId,
@@ -285,5 +573,6 @@ public sealed class MemoryContinuityRecoveryTests
             options.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
             options.Schema.For<AgentMemoryRecord>().UseOptimisticConcurrency(true);
             options.Schema.For<MemoryMaintenanceRun>().UseOptimisticConcurrency(true);
+            options.Schema.For<MemoryVerificationAssessment>();
         });
 }

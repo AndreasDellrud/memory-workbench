@@ -1,0 +1,21 @@
+{
+  "format": "memory-workbench-synthetic-verification-v1",
+  "artifacts": [
+    {
+      "sourceId": "continuity-support",
+      "locator": "checks/continuity/support",
+      "project": "/synthetic/trusted-verifier",
+      "claimText": "The authorized synthetic continuity check passed.",
+      "outcome": "Supports",
+      "rationale": "The authorized synthetic artifact records a successful continuity check."
+    },
+    {
+      "sourceId": "continuity-refute",
+      "locator": "checks/continuity/refute",
+      "project": "/synthetic/trusted-verifier",
+      "claimText": "The authorized synthetic continuity check passed.",
+      "outcome": "Refutes",
+      "rationale": "The authorized synthetic artifact records a failed continuity check."
+    }
+  ]
+}

@@ -96,9 +96,49 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<MemoryMaintenanceRun?> GetMaintenanceRunAsync(
+        string runId,
+        CancellationToken cancellationToken)
+    {
+        await using var session = store.QuerySession();
+        return await session.LoadAsync<MemoryMaintenanceRun>(runId, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<MemoryVerificationAssessment>> GetVerificationAssessmentsAsync(
+        string memoryId,
+        CancellationToken cancellationToken)
+    {
+        await using var session = store.QuerySession();
+        return await session.Query<MemoryVerificationAssessment>()
+            .Where(assessment =>
+                assessment.TargetMemoryId == memoryId || assessment.ReportMemoryId == memoryId)
+            .OrderBy(assessment => assessment.ExaminedAtUtc)
+            .ThenBy(assessment => assessment.Id)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<MemoryVerificationAssessment>> GetVerificationAssessmentsForProjectAsync(
+        string project,
+        CancellationToken cancellationToken)
+    {
+        await using var session = store.QuerySession();
+        return await session.Query<MemoryVerificationAssessment>()
+            .Where(assessment => assessment.Project == project)
+            .OrderBy(assessment => assessment.ExaminedAtUtc)
+            .ThenBy(assessment => assessment.Id)
+            .ToListAsync(cancellationToken);
+    }
+
+    public Task<MemoryMaintenanceRun> RunMaintenanceAsync(
+        MemoryMaintenanceCommand command,
+        MemoryMaintenancePlanner planner,
+        CancellationToken cancellationToken) =>
+        RunMaintenanceAsync(command, planner, [], cancellationToken);
+
     public async Task<MemoryMaintenanceRun> RunMaintenanceAsync(
         MemoryMaintenanceCommand command,
         MemoryMaintenancePlanner planner,
+        IReadOnlyList<TrustedVerificationExamination> examinations,
         CancellationToken cancellationToken)
     {
         const int maximumAttempts = 5;
@@ -118,14 +158,22 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                 .OrderBy(memory => memory.SubmittedAtUtc)
                 .ThenBy(memory => memory.Id)
                 .ToListAsync(cancellationToken);
-            var plan = planner.Plan(command, records);
+            var existingAssessments = command.Role == MaintenanceRole.Verifier
+                ? await session.Query<MemoryVerificationAssessment>()
+                    .Where(assessment => assessment.Project == command.Project)
+                    .OrderBy(assessment => assessment.ExaminedAtUtc)
+                    .ThenBy(assessment => assessment.Id)
+                    .ToListAsync(cancellationToken)
+                : [];
+            var plan = planner.Plan(command, records, examinations, existingAssessments);
             var completedRun = plan.Run with { CompletedAtUtc = DateTimeOffset.UtcNow };
 
-            foreach (var transition in plan.Transitions)
+            for (var index = 0; index < plan.Transitions.Count; index++)
             {
+                var transition = plan.Transitions[index];
                 session.Store(transition.After);
                 session.Store(History(
-                    $"{command.RunId}:{transition.After.Id}",
+                    $"{command.RunId}:{index:D4}:{transition.After.Id}",
                     transition.After,
                     command.RunId,
                     command.Role.ToString(),
@@ -134,13 +182,18 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                     completedRun.CompletedAtUtc));
             }
 
+            foreach (var assessment in plan.Assessments)
+            {
+                session.Insert(assessment);
+            }
+
             session.Store(completedRun);
             try
             {
                 await session.SaveChangesAsync(cancellationToken);
                 return completedRun;
             }
-            catch (Exception exception) when (IsConcurrencyConflict(exception))
+            catch (Exception exception) when (IsMaintenanceConflict(exception))
             {
                 lastConflict = exception;
                 await using var query = store.QuerySession();
@@ -264,11 +317,11 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         throw new MemorySubmissionConflictException(attempted.SubmissionId);
     }
 
-    private static bool IsConcurrencyConflict(Exception exception) =>
-        exception is ConcurrencyException
+    private static bool IsMaintenanceConflict(Exception exception) =>
+        exception is ConcurrencyException or DocumentAlreadyExistsException
         || exception is AggregateException aggregate
             && aggregate.InnerExceptions.Count > 0
-            && aggregate.InnerExceptions.All(IsConcurrencyConflict);
+            && aggregate.InnerExceptions.All(IsMaintenanceConflict);
 }
 
 public sealed class MemorySubmissionConflictException(string submissionId)

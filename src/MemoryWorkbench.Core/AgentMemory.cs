@@ -37,6 +37,7 @@ public enum MemoryVerification
     Unverified,
     Supported,
     Refuted,
+    Contested,
     NotApplicable
 }
 

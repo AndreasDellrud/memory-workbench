@@ -17,6 +17,7 @@ public sealed class AgentMemorySubmissionCoordinator(
     DaprClient daprClient)
 {
     private const string WorkerAppId = "memory-workbench-worker";
+    private const string InitialSubmissionAttemptId = "submission";
     public const int DefaultMaintenanceBudget = 100;
 
     public async Task<AgentMemorySubmissionOutcome> SubmitAsync(
@@ -25,12 +26,18 @@ public sealed class AgentMemorySubmissionCoordinator(
     {
         Validate(submission);
         var stored = await repository.SubmitAsync(submission, DateTimeOffset.UtcNow, cancellationToken);
-        return await ScheduleAsync(stored.Memory, stored.Created, DefaultMaintenanceBudget, cancellationToken);
+        return await ScheduleAsync(
+            stored.Memory,
+            stored.Created,
+            DefaultMaintenanceBudget,
+            InitialSubmissionAttemptId,
+            cancellationToken);
     }
 
     public Task<AgentMemorySubmissionOutcome> RetryMaintenanceAsync(
         AgentMemoryRecord memory,
         int maxItems,
+        string attemptId,
         CancellationToken cancellationToken)
     {
         if (maxItems is < 1 or > 1000)
@@ -38,23 +45,26 @@ public sealed class AgentMemorySubmissionCoordinator(
             throw new ArgumentOutOfRangeException(nameof(maxItems), "Maintenance max items must be between 1 and 1000.");
         }
 
-        return ScheduleAsync(memory, false, maxItems, cancellationToken);
+        _ = MemoryMaintenanceAttempt.Key(attemptId);
+
+        return ScheduleAsync(memory, false, maxItems, attemptId, cancellationToken);
     }
 
     private async Task<AgentMemorySubmissionOutcome> ScheduleAsync(
         AgentMemoryRecord memory,
         bool created,
         int maxItems,
+        string attemptId,
         CancellationToken cancellationToken)
     {
-        var workflowInstanceId = $"maintain-v1-{memory.Id}";
+        var workflowInstanceId = $"maintain-v2-{memory.Id}-{MemoryMaintenanceAttempt.Key(attemptId)}";
         try
         {
             var scheduled = await daprClient.InvokeMethodAsync<MemoryMaintenanceScheduleRequest, MemoryMaintenanceScheduleResponse>(
                 HttpMethod.Post,
                 WorkerAppId,
                 $"internal/memory/{memory.Id}/schedule",
-                new MemoryMaintenanceScheduleRequest(memory.Project, maxItems),
+                new MemoryMaintenanceScheduleRequest(memory.Project, maxItems, attemptId.Trim()),
                 cancellationToken);
             return new AgentMemorySubmissionOutcome(
                 memory,
@@ -94,7 +104,7 @@ public sealed class AgentMemorySubmissionCoordinator(
     }
 }
 
-internal sealed record MemoryMaintenanceScheduleRequest(string Project, int MaxItems);
+internal sealed record MemoryMaintenanceScheduleRequest(string Project, int MaxItems, string AttemptId);
 internal sealed record MemoryMaintenanceScheduleResponse(
     string MemoryId,
     string WorkflowInstanceId,

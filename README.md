@@ -11,6 +11,12 @@ agent retrieval, with owner inspection and correction rather than routine manual
 curation. See [the accepted maintenance plan](docs/product-market-decision.md#owner-decision-autonomous-memory-and-bounded-maintenance).
 The interfaces below describe the current implementation, not that completed target.
 
+Memory Workbench is also the intended knowledge partner for AgentOS's near-term
+collaborative continuity. The [accepted integration objective](docs/product-market-decision.md#agentos-collaborative-continuity)
+focuses on carrying purpose, reasoning and evidence into a fresh session without
+owner curation. Both products retain useful independent operation; integrated
+acceptance remains to be demonstrated.
+
 ## Current runnable slice
 
 The implementation is an experimental vertical slice for agent-submitted,

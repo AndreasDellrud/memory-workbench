@@ -108,6 +108,53 @@ interventions, maintenance usage and retrieval quality against existing
 Beads/docs/handoffs; do not claim reduced workload or better outcomes without
 comparison evidence. Accepted implementation work belongs in Beads, not this page.
 
+## AgentOS collaborative continuity
+
+Owner clarification accepted 2026-11-15: Memory Workbench is the intended knowledge
+partner for AgentOS's near-term collaborative experience. Durable shared
+understanding is foundational to that goal. The owner should be able to return to
+an activity with its purpose, reasoning and relevant history intact, without
+having to reconstruct the background or curate memory records manually.
+
+This is a concrete application of the existing continuity objective, not a change
+to Memory Workbench's independent product scope or selected architecture. AgentOS
+should remain operational when memory is unavailable and clearly report reduced
+context; an early demonstration of the shared experience should include meaningful
+memory integration. Memory Workbench likewise remains useful to other working
+agents without requiring AgentOS. The [AgentOS North Star](../../agent-os/NORTH-STAR.md)
+describes the experience, and its [tool strategy](../../agent-os/docs/tool-strategy.md#early-memory-continuity)
+defines the bounded joint trial.
+
+Codex's active conversation carries immediate discussion and reasoning. AgentOS
+owns the connection to current activity, tasks, runtime/OS authorization and
+execution visibility. Memory Workbench carries relevant knowledge across session
+changes: decisions and their rationale, evidence, corrections and uncertainty.
+Pilot Inbox retains authenticated durable owner decisions and answer delivery.
+Memory Workbench does not become an agent runtime, attention system or competing
+inbox. Remembered assertions, reported decisions and verified findings retain
+their distinct provenance and authority; retrieval cannot grant permissions or
+turn a casual remark into an instruction. Relevant memory supports informed
+judgment, but the consuming agent must still decide whether it applies now.
+
+Apply the existing continuity acceptance to a design discussion: a working session
+records why an approach was rejected, with its scope, source and uncertainty. A
+fresh session retrieves and correctly uses that reasoning without owner curation.
+When the owner changes a constraint, the agent can reconsider the conclusion while
+preserving the earlier rationale and correction history. Include stale or
+contradictory findings, deletion, denied scope and unavailable memory; compare
+correct use, owner interventions and maintenance cost with existing documents and
+handoffs. Successful storage or retrieval alone does not prove useful continuity.
+
+This is an integration objective, not a claim of completed AgentOS integration or
+broader source access. Use authorized sources and preserve provider permissions.
+The current bounded maintenance implementation remains an experimental foundation:
+caller-reported verification is not independent evidence examination. Trusted
+provider-backed verification, authenticated owner correction, private-source
+acceptance and comparative retrieval quality retain their existing unfinished
+gates. No visual acceptance or market-readiness claim follows from this alignment.
+Existing implementation ownership and acceptance remain with `mwb-ea7.12` and
+its related tasks; this clarification creates no parallel implementation roadmap.
+
 ## What the available evidence says
 
 Stack Overflow's 2026 Developer Survey reports 30,903 valid responses across
