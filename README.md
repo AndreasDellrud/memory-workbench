@@ -51,6 +51,22 @@ import. The app reads no other files and never scans local session histories.
 Each upload is limited to 16 MiB. Codex `cwd` is retained as a source-reported
 working directory; it does not verify project membership or source authenticity.
 The adapter does not infer general meaning from arbitrary transcript records.
+Before deleting a reviewed or failed source, download
+`GET /api/sources/{archiveId}/export`. The ZIP contains the byte-identical
+original as `original.bin` plus a manifest with source metadata, ingestion state,
+candidates and review history. Delete through `DELETE /api/sources/{archiveId}`
+with JSON `{ "confirmSha256": "<archive id>" }`. Deletion removes the original
+and its catalogue records but retains a content-addressed tombstone without source
+text; re-importing the same content returns `410 Gone` instead of allowing retained
+workflow state to recreate it. Deletion is refused until both the catalogue and
+the Dapr workflow are terminal, then purges the retained workflow history. If
+that purge is temporarily unavailable, the API reports that catalogue deletion
+succeeded and asks the caller to repeat the same idempotent request. Active
+imports cannot be deleted.
+These are local operational endpoints and do not yet establish an authenticated
+owner boundary. The exact-hash confirmation prevents accidental source mismatch;
+it is not authorization. Keep the development API on loopback and do not expose
+the deletion endpoint to an untrusted network.
 Reviewed imports and active agent memory can be retrieved for one exact project through
 `GET /api/context?project=...` or the read-only Streamable HTTP MCP endpoint at
 `/mcp` using the `get_project_context` tool. Retrieval never performs fuzzy or

@@ -213,7 +213,16 @@ app.MapPost("/api/imports", async (
         ArchivedAtUtc = DateTimeOffset.UtcNow
     };
 
-    var stored = await repository.ArchiveAsync(archive, cancellationToken);
+    (SourceArchive Archive, IngestionRecord Ingestion, bool Created) stored;
+    try
+    {
+        stored = await repository.ArchiveAsync(archive, cancellationToken);
+    }
+    catch (SourcePreviouslyDeletedException exception)
+    {
+        return Results.Json(new { error = exception.Message }, statusCode: StatusCodes.Status410Gone);
+    }
+
     try
     {
         var schedule = await daprClient.InvokeMethodAsync<ScheduleWorkflowRequest, ScheduleWorkflowResponse>(
@@ -222,6 +231,14 @@ app.MapPost("/api/imports", async (
             $"internal/imports/{hash}/schedule",
             new ScheduleWorkflowRequest(hash),
             cancellationToken);
+
+        if (await repository.GetSourceDeletionAsync(hash, cancellationToken) is not null)
+        {
+            return Results.Json(new
+            {
+                error = $"Source '{hash}' was deleted while its duplicate import was being scheduled."
+            }, statusCode: StatusCodes.Status410Gone);
+        }
 
         return Results.Accepted($"/api/sources/{hash}/status", new
         {
@@ -234,6 +251,14 @@ app.MapPost("/api/imports", async (
     }
     catch (Exception exception)
     {
+        if (await repository.GetSourceDeletionAsync(hash, cancellationToken) is not null)
+        {
+            return Results.Json(new
+            {
+                error = $"Source '{hash}' was deleted while its duplicate import was being scheduled."
+            }, statusCode: StatusCodes.Status410Gone);
+        }
+
         return Results.Json(new
         {
             archiveId = hash,
@@ -365,9 +390,167 @@ app.MapGet("/api/sources/{archiveId}/original", async (
     CancellationToken cancellationToken) =>
 {
     var archive = await repository.GetArchiveAsync(archiveId, cancellationToken);
-    return archive is null
+    if (archive is not null)
+    {
+        return Results.File(archive.OriginalBytes, archive.ContentType, archive.FileName, enableRangeProcessing: false);
+    }
+
+    var deletion = await repository.GetSourceDeletionAsync(archiveId, cancellationToken);
+    return deletion is null
         ? Results.NotFound()
-        : Results.File(archive.OriginalBytes, archive.ContentType, archive.FileName, enableRangeProcessing: false);
+        : Results.Json(new
+        {
+            error = "The source was deleted. Its original bytes are no longer available.",
+            deletion.DeletedAtUtc
+        }, statusCode: StatusCodes.Status410Gone);
+});
+
+app.MapGet("/api/sources/{archiveId}/export", async (
+    string archiveId,
+    WorkbenchRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    SourceExportPackage? export;
+    try
+    {
+        export = await repository.ExportSourceAsync(archiveId, cancellationToken);
+    }
+    catch (SourceCatalogueIncompleteException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+    catch (SourceExportNotTerminalException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+
+    if (export is not null)
+    {
+        return Results.File(export.Bytes, "application/zip", export.FileName, enableRangeProcessing: false);
+    }
+
+    var deletion = await repository.GetSourceDeletionAsync(archiveId, cancellationToken);
+    return deletion is null
+        ? Results.NotFound()
+        : Results.Json(new
+        {
+            error = "The source was deleted. Its original bytes and catalogue records are no longer available.",
+            deletion.DeletedAtUtc
+        }, statusCode: StatusCodes.Status410Gone);
+});
+
+app.MapDelete("/api/sources/{archiveId}", async (
+    string archiveId,
+    [Microsoft.AspNetCore.Mvc.FromBody] SourceDeletionRequest request,
+    WorkbenchRepository repository,
+    DaprClient daprClient,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(request.ConfirmSha256))
+    {
+        return Results.BadRequest(new { error = "confirmSha256 must contain the source's full SHA-256 hash." });
+    }
+
+    var confirmedSha256 = request.ConfirmSha256.Trim();
+    var existingDeletion = await repository.GetSourceDeletionAsync(archiveId, cancellationToken);
+    if (existingDeletion is not null)
+    {
+        var replay = await repository.DeleteSourceAsync(
+            archiveId,
+            confirmedSha256,
+            existingDeletion.WorkflowInstanceId ?? $"ingest-v2-{archiveId}",
+            existingDeletion.DeletedAtUtc,
+            cancellationToken);
+        if (replay.Outcome == SourceDeletionOutcome.HashMismatch)
+        {
+            return Results.BadRequest(new
+            {
+                error = "confirmSha256 does not match the source being deleted."
+            });
+        }
+
+        return await PurgeDeletedSourceWorkflowAsync(
+            daprClient,
+            replay,
+            alreadyDeleted: true,
+            cancellationToken);
+    }
+
+    var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
+    if (ingestion is null)
+    {
+        var archive = await repository.GetArchiveAsync(archiveId, cancellationToken);
+        return archive is null
+            ? Results.NotFound()
+            : Results.Conflict(new
+            {
+                error = "The source catalogue is incomplete and cannot be deleted safely."
+            });
+    }
+
+    WorkflowDeletionReadiness readiness;
+    try
+    {
+        readiness = await daprClient.InvokeMethodAsync<WorkflowDeletionReadiness>(
+            HttpMethod.Get,
+            workerAppId,
+            $"internal/workflows/{ingestion.WorkflowInstanceId}/deletion-readiness",
+            cancellationToken);
+    }
+    catch (Exception exception)
+    {
+        return Results.Json(new
+        {
+            error = "Workflow deletion readiness could not be established; the source was not deleted.",
+            detail = exception.Message
+        }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    if (!readiness.Terminal)
+    {
+        return Results.Conflict(new
+        {
+            error = "The source workflow must complete before deletion.",
+            workflowStatus = readiness.Status
+        });
+    }
+
+    var result = await repository.DeleteSourceAsync(
+        archiveId,
+        confirmedSha256,
+        ingestion.WorkflowInstanceId,
+        DateTimeOffset.UtcNow,
+        cancellationToken);
+    if (result.Outcome is SourceDeletionOutcome.Deleted or SourceDeletionOutcome.AlreadyDeleted)
+    {
+        return await PurgeDeletedSourceWorkflowAsync(
+            daprClient,
+            result,
+            result.Outcome == SourceDeletionOutcome.AlreadyDeleted,
+            cancellationToken);
+    }
+
+    return result.Outcome switch
+    {
+        SourceDeletionOutcome.NotFound => Results.NotFound(),
+        SourceDeletionOutcome.HashMismatch => Results.BadRequest(new
+        {
+            error = "confirmSha256 does not match the source being deleted."
+        }),
+        SourceDeletionOutcome.NotTerminal => Results.Conflict(new
+        {
+            error = "Only a reviewed or failed source can be deleted.",
+            status = result.CurrentStatus?.ToString()
+        }),
+        SourceDeletionOutcome.WorkflowNotTerminal => Results.Conflict(new
+        {
+            error = "The source workflow changed while deletion was being prepared; retry after it is terminal."
+        }),
+        _ => Results.Conflict(new
+        {
+            error = "The source catalogue is incomplete and cannot be deleted safely."
+        })
+    };
 });
 
 app.MapPost("/api/candidates/review", async (
@@ -487,6 +670,44 @@ static async Task<object> TryGetWorkflowStatusAsync(
     }
 }
 
+static async Task<IResult> PurgeDeletedSourceWorkflowAsync(
+    DaprClient daprClient,
+    SourceDeletionResult deletion,
+    bool alreadyDeleted,
+    CancellationToken cancellationToken)
+{
+    var tombstone = deletion.Tombstone
+        ?? throw new InvalidOperationException("A successful source deletion must retain a tombstone.");
+    var workflowInstanceId = tombstone.WorkflowInstanceId ?? $"ingest-v2-{tombstone.Id}";
+    try
+    {
+        var purge = await daprClient.InvokeMethodAsync<WorkflowPurgeResponse>(
+            HttpMethod.Delete,
+            workerAppId,
+            $"internal/workflows/{workflowInstanceId}/retained-state",
+            cancellationToken);
+        return Results.Ok(new
+        {
+            deleted = true,
+            alreadyDeleted,
+            workflowStateDeleted = purge.Purged || purge.AlreadyAbsent,
+            tombstone
+        });
+    }
+    catch (Exception exception)
+    {
+        return Results.Json(new
+        {
+            deleted = true,
+            alreadyDeleted,
+            workflowStateDeleted = false,
+            retry = "Repeat the same DELETE request to finish purging terminal workflow state.",
+            purgeFailure = exception.Message,
+            tombstone
+        }, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+}
+
 internal sealed record ScheduleWorkflowRequest(string ArchiveId);
 internal sealed record ScheduleWorkflowResponse(string ArchiveId, string WorkflowInstanceId, bool WorkflowExists, string WorkflowStatus);
 internal sealed record WorkflowStatusResponse(bool Exists, string Status, DateTimeOffset? CreatedAt, DateTimeOffset? LastUpdatedAt, string? Failure);
@@ -496,3 +717,6 @@ internal sealed record ReviewNotificationResponse(bool Accepted, bool AlreadyPer
 internal sealed record MaintenanceRetryRequest(
     string AttemptId,
     int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);
+internal sealed record SourceDeletionRequest(string ConfirmSha256);
+internal sealed record WorkflowDeletionReadiness(bool Exists, bool Terminal, string Status);
+internal sealed record WorkflowPurgeResponse(bool Purged, bool AlreadyAbsent);

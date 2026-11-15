@@ -119,7 +119,8 @@ app.MapPost("/internal/imports/{archiveId}/schedule", async (
     DaprWorkflowClient workflowClient,
     CancellationToken cancellationToken) =>
 {
-    var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
+    await using var sourceLease = await repository.AcquireSourceLifecycleLeaseAsync(archiveId, cancellationToken);
+    var ingestion = sourceLease.Ingestion;
     if (ingestion is null)
     {
         return Results.NotFound(new { error = "Source archive was not found." });
@@ -265,6 +266,56 @@ app.MapGet("/internal/workflows/{workflowInstanceId}", async (
         });
 });
 
+app.MapGet("/internal/workflows/{workflowInstanceId}/deletion-readiness", async (
+    string workflowInstanceId,
+    DaprWorkflowClient workflowClient) =>
+{
+    var state = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
+    var terminal = state?.RuntimeStatus is WorkflowRuntimeStatus.Completed
+        or WorkflowRuntimeStatus.Failed
+        or WorkflowRuntimeStatus.Terminated;
+    return Results.Ok(new WorkflowDeletionReadiness(
+        state is not null,
+        terminal,
+        state?.RuntimeStatus.ToString() ?? "NotScheduled"));
+});
+
+app.MapDelete("/internal/workflows/{workflowInstanceId}/retained-state", async (
+    string workflowInstanceId,
+    DaprWorkflowClient workflowClient,
+    CancellationToken cancellationToken) =>
+{
+    var state = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
+    if (state is null)
+    {
+        return Results.Ok(new WorkflowPurgeResponse(false, true));
+    }
+
+    if (state.RuntimeStatus is not WorkflowRuntimeStatus.Completed
+        and not WorkflowRuntimeStatus.Failed
+        and not WorkflowRuntimeStatus.Terminated)
+    {
+        return Results.Conflict(new
+        {
+            error = "Only a terminal workflow can have its retained state purged.",
+            status = state.RuntimeStatus.ToString()
+        });
+    }
+
+    var purged = await workflowClient.PurgeInstanceAsync(workflowInstanceId, cancellationToken);
+    if (purged)
+    {
+        return Results.Ok(new WorkflowPurgeResponse(true, false));
+    }
+
+    var afterPurge = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
+    return afterPurge is null
+        ? Results.Ok(new WorkflowPurgeResponse(false, true))
+        : Results.Problem(
+            "The terminal workflow remained after its purge request completed.",
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+});
+
 app.Run();
 
 static async Task<WorkflowState?> TryGetWorkflowStateAsync(
@@ -287,3 +338,5 @@ static async Task<WorkflowState?> TryGetWorkflowStateAsync(
 internal sealed record ReviewNotificationRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
 internal sealed record ReviewNotificationResponse(bool Accepted, bool AlreadyPersisted, bool ReviewPersisted, ReviewDecision? CurrentDecision);
 internal sealed record MemoryMaintenanceScheduleRequest(string Project, int MaxItems, string AttemptId);
+internal sealed record WorkflowDeletionReadiness(bool Exists, bool Terminal, string Status);
+internal sealed record WorkflowPurgeResponse(bool Purged, bool AlreadyAbsent);

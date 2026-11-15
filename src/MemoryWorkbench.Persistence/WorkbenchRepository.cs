@@ -2,6 +2,7 @@ using JasperFx;
 using Marten;
 using MemoryWorkbench.Core;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace MemoryWorkbench.Persistence;
 
@@ -12,6 +13,13 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         CancellationToken cancellationToken)
     {
         await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, archive.Id, cancellationToken);
+        var deletion = await session.LoadAsync<SourceDeletionRecord>(archive.Id, cancellationToken);
+        if (deletion is not null)
+        {
+            throw new SourcePreviouslyDeletedException(archive.Id);
+        }
+
         var existingArchive = await session.LoadAsync<SourceArchive>(archive.Id, cancellationToken);
         var existingIngestion = await session.LoadAsync<IngestionRecord>(archive.Id, cancellationToken);
 
@@ -69,6 +77,162 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         return await session.Query<IngestionRecord>()
             .OrderByDescending(ingestion => ingestion.CreatedAtUtc)
             .ToListAsync(cancellationToken);
+    }
+
+    public async Task<SourceDeletionRecord?> GetSourceDeletionAsync(
+        string archiveId,
+        CancellationToken cancellationToken)
+    {
+        await using var session = store.QuerySession();
+        return await session.LoadAsync<SourceDeletionRecord>(archiveId, cancellationToken);
+    }
+
+    public async Task<SourceExportPackage?> ExportSourceAsync(
+        string archiveId,
+        CancellationToken cancellationToken)
+    {
+        await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, archiveId, cancellationToken);
+        var archive = await session.LoadAsync<SourceArchive>(archiveId, cancellationToken);
+        var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken);
+        if (archive is null && ingestion is null)
+        {
+            return null;
+        }
+
+        if (archive is null || ingestion is null)
+        {
+            throw new SourceCatalogueIncompleteException(archiveId);
+        }
+
+        if (ingestion.Status is not IngestionStatus.Reviewed and not IngestionStatus.Failed)
+        {
+            throw new SourceExportNotTerminalException(archiveId, ingestion.Status);
+        }
+
+        var candidates = await session.Query<KnowledgeCandidate>()
+            .Where(candidate => candidate.ArchiveId == archiveId)
+            .OrderBy(candidate => candidate.SourceSequence)
+            .ThenBy(candidate => candidate.Id)
+            .ToListAsync(cancellationToken);
+        var reviewHistory = await session.Query<ReviewHistory>()
+            .Where(entry => entry.ArchiveId == archiveId)
+            .OrderBy(entry => entry.ReviewedAtUtc)
+            .ThenBy(entry => entry.Id)
+            .ToListAsync(cancellationToken);
+
+        return SourceExportPackage.Create(archive, ingestion, candidates, reviewHistory);
+    }
+
+    public async Task<SourceLifecycleLease> AcquireSourceLifecycleLeaseAsync(
+        string archiveId,
+        CancellationToken cancellationToken)
+    {
+        var session = store.LightweightSession();
+        try
+        {
+            await AcquireSourceLifecycleLockAsync(session, archiveId, cancellationToken);
+            var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken);
+            return new SourceLifecycleLease(session, ingestion);
+        }
+        catch
+        {
+            await session.DisposeAsync();
+            throw;
+        }
+    }
+
+    public async Task<SourceDeletionResult> DeleteSourceAsync(
+        string archiveId,
+        string confirmedSha256,
+        string confirmedTerminalWorkflowInstanceId,
+        DateTimeOffset deletedAtUtc,
+        CancellationToken cancellationToken)
+    {
+        await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, archiveId, cancellationToken);
+        var existingDeletion = await session.LoadAsync<SourceDeletionRecord>(archiveId, cancellationToken);
+        if (existingDeletion is not null)
+        {
+            return string.Equals(existingDeletion.Sha256, confirmedSha256, StringComparison.OrdinalIgnoreCase)
+                ? new SourceDeletionResult(SourceDeletionOutcome.AlreadyDeleted, existingDeletion)
+                : new SourceDeletionResult(SourceDeletionOutcome.HashMismatch, existingDeletion);
+        }
+
+        var archive = await session.LoadAsync<SourceArchive>(archiveId, cancellationToken);
+        if (archive is null)
+        {
+            return new SourceDeletionResult(SourceDeletionOutcome.NotFound);
+        }
+
+        if (!string.Equals(archive.Sha256, confirmedSha256, StringComparison.OrdinalIgnoreCase))
+        {
+            return new SourceDeletionResult(SourceDeletionOutcome.HashMismatch);
+        }
+
+        var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken);
+        if (ingestion is null)
+        {
+            return new SourceDeletionResult(SourceDeletionOutcome.InvalidState);
+        }
+
+        if (!string.Equals(
+                ingestion.WorkflowInstanceId,
+                confirmedTerminalWorkflowInstanceId,
+                StringComparison.Ordinal))
+        {
+            return new SourceDeletionResult(SourceDeletionOutcome.WorkflowNotTerminal, CurrentStatus: ingestion.Status);
+        }
+
+        if (ingestion.Status is not IngestionStatus.Reviewed and not IngestionStatus.Failed)
+        {
+            return new SourceDeletionResult(SourceDeletionOutcome.NotTerminal, CurrentStatus: ingestion.Status);
+        }
+
+        var candidates = await session.Query<KnowledgeCandidate>()
+            .Where(candidate => candidate.ArchiveId == archiveId)
+            .ToListAsync(cancellationToken);
+        var reviewHistory = await session.Query<ReviewHistory>()
+            .Where(entry => entry.ArchiveId == archiveId)
+            .ToListAsync(cancellationToken);
+        var tombstone = new SourceDeletionRecord
+        {
+            Id = archive.Id,
+            Sha256 = archive.Sha256,
+            WorkflowInstanceId = ingestion.WorkflowInstanceId,
+            PriorStatus = ingestion.Status,
+            CandidateCount = candidates.Count,
+            ReviewHistoryCount = reviewHistory.Count,
+            DeletedAtUtc = deletedAtUtc
+        };
+
+        session.Insert(tombstone);
+        session.Delete(archive);
+        session.Delete(ingestion);
+        foreach (var candidate in candidates)
+        {
+            session.Delete(candidate);
+        }
+
+        foreach (var history in reviewHistory)
+        {
+            session.Delete(history);
+        }
+
+        await session.SaveChangesAsync(cancellationToken);
+        return new SourceDeletionResult(SourceDeletionOutcome.Deleted, tombstone);
+    }
+
+    private static async Task AcquireSourceLifecycleLockAsync(
+        IDocumentSession session,
+        string archiveId,
+        CancellationToken cancellationToken)
+    {
+        await session.BeginTransactionAsync(cancellationToken);
+        await using var command = session.Connection.CreateCommand();
+        command.CommandText = "select pg_advisory_xact_lock(hashtextextended(@archive_id, 0))";
+        command.Parameters.AddWithValue("archive_id", NpgsqlTypes.NpgsqlDbType.Text, archiveId);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<KnowledgeCandidate>> GetCandidatesAsync(
@@ -266,3 +430,18 @@ public sealed class CandidateNotFoundException(string candidateId)
 
 public sealed class ReviewConflictException(string candidateId, ReviewDecision currentDecision)
     : Exception($"Candidate '{candidateId}' already has review decision '{currentDecision}'.");
+
+public sealed class SourceLifecycleLease : IAsyncDisposable
+{
+    private readonly IDocumentSession session;
+
+    internal SourceLifecycleLease(IDocumentSession session, IngestionRecord? ingestion)
+    {
+        this.session = session;
+        Ingestion = ingestion;
+    }
+
+    public IngestionRecord? Ingestion { get; }
+
+    public ValueTask DisposeAsync() => session.DisposeAsync();
+}
