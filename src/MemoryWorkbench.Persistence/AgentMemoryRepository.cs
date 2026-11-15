@@ -63,14 +63,16 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
 
     public async Task<IReadOnlyList<AgentMemoryRecord>> GetForProjectAsync(
         string project,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? limit = null)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit ?? 1, 1);
         await using var session = store.QuerySession();
-        return await session.Query<AgentMemoryRecord>()
+        var query = session.Query<AgentMemoryRecord>()
             .Where(memory => memory.Project == project)
             .OrderBy(memory => memory.SubmittedAtUtc)
-            .ThenBy(memory => memory.Id)
-            .ToListAsync(cancellationToken);
+            .ThenBy(memory => memory.Id);
+        return await (limit is { } maximum ? query.Take(maximum) : query).ToListAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<MemoryHistoryEntry>> GetHistoryAsync(

@@ -127,6 +127,44 @@ public sealed class ProjectContextComposerTests
         Assert.Equal(expired.Id, Assert.Single(context.StaleMemories).Id);
     }
 
+    [Fact]
+    public void Superseded_memories_preserve_rationale_and_provenance_without_preventing_abstention()
+    {
+        var original = AgentMemory("original", MemoryLifecycle.Superseded, MemoryVerification.Unverified) with
+        {
+            Text = "A separate deployment was rejected because offline operation was required.",
+            ValidUntilUtc = DateTimeOffset.UnixEpoch,
+            SupersededByMemoryId = "correction"
+        };
+        var context = _composer.Compose("/work/a", [], [original]);
+
+        Assert.True(context.Abstained);
+        Assert.Empty(context.Memories);
+        Assert.Empty(context.StaleMemories);
+        Assert.Equal(original, Assert.Single(context.SupersededMemories));
+        Assert.Contains("historical evidence, never current", context.Authority);
+    }
+
+    [Fact]
+    public void Historical_memory_includes_only_same_project_claims_and_keeps_corrections_current()
+    {
+        var original = AgentMemory("original", MemoryLifecycle.Superseded, MemoryVerification.Unverified);
+        var correction = AgentMemory("correction", MemoryLifecycle.Active, MemoryVerification.Unverified) with
+        {
+            Kind = AgentMemoryKind.Correction,
+            RelatedMemoryId = original.Id
+        };
+        var foreign = original with { Id = "foreign", Project = "/work/b" };
+        var conversation = original with { Id = "banter", Kind = AgentMemoryKind.Conversation };
+        var verification = original with { Id = "report", Kind = AgentMemoryKind.VerificationEvidence };
+
+        var context = _composer.Compose("/work/a", [], [original, correction, foreign, conversation, verification]);
+
+        Assert.False(context.Abstained);
+        Assert.Equal(correction, Assert.Single(context.Memories));
+        Assert.Equal(original, Assert.Single(context.SupersededMemories));
+    }
+
     private static KnowledgeCandidate Candidate(
         string id,
         string project,

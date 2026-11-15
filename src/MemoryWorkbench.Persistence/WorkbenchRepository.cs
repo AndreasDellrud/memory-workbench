@@ -248,14 +248,16 @@ public sealed class WorkbenchRepository(IDocumentStore store)
 
     public async Task<IReadOnlyList<KnowledgeCandidate>> GetCandidatesForProjectAsync(
         string project,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? limit = null)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit ?? 1, 1);
         await using var session = store.QuerySession();
-        return await session.Query<KnowledgeCandidate>()
+        var query = session.Query<KnowledgeCandidate>()
             .Where(candidate => candidate.Project == project)
             .OrderBy(candidate => candidate.ArchiveId)
-            .ThenBy(candidate => candidate.SourceSequence)
-            .ToListAsync(cancellationToken);
+            .ThenBy(candidate => candidate.SourceSequence);
+        return await (limit is { } maximum ? query.Take(maximum) : query).ToListAsync(cancellationToken);
     }
 
     public async Task<KnowledgeCandidate?> GetCandidateAsync(string candidateId, CancellationToken cancellationToken)

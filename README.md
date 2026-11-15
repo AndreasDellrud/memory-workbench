@@ -78,6 +78,11 @@ idempotent MCP `submit_memory_observation` tool. The broader HTTP contract also
 supports reported outcomes, evidence-linked corrections, verification evidence,
 conversation classification, maintenance retry, history and run inspection.
 
+For a restricted local companion integration, see the
+[companion API contract](docs/companion-api.md). It documents the two-route
+grant scope and deployment limitations; restricted deployment and live joint
+consumer acceptance have not been established.
+
 ## Run locally
 
 Requirements: Docker, OpenSSL, `mise`, and the pinned .NET SDK 10.0.401. The
