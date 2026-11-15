@@ -111,6 +111,11 @@ data uses the named `memory-workbench-postgres-data` volume and the AppHost's
 project-scoped user secret, so ordinary AppHost stops preserve the catalogue.
 Do not remove that volume to recover a workflow. Dapr system containers started
 during validation are left running. Stop the AppHost with Ctrl+C when done.
+For the committed-data-only database artifact and isolated inspection restore,
+see [the local backup and restore guide](docs/backup-restore.md); it does not
+recover Dapr workflow state or resume application work. Its `toolRevision` gate
+identifies the backup-tool checkout and does not establish running application
+or database schema compatibility.
 
 ## Validate
 

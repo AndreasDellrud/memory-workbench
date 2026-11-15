@@ -155,6 +155,51 @@ gates. No visual acceptance or market-readiness claim follows from this alignmen
 Existing implementation ownership and acceptance remain with `mwb-ea7.12` and
 its related tasks; this clarification creates no parallel implementation roadmap.
 
+### Proposed AgentOS execution for maintenance
+
+Owner-requested documentation, 2026-11-15: evaluate AgentOS as an optional execution
+backend for bounded Curator and Verifier jobs over MWB's permitted data. Targeted
+Librarian agent work could use the same route later; ordinary indexing remains the
+initial implementation. This is a proposal, not accepted implementation or a new
+MVP prerequisite. The [AgentOS-side assessment](../../agent-os/docs/discovery/memory-maintenance-execution.md)
+records the proposed execution contract and inclusion test.
+
+MWB retains maintenance triggers, selected evidence, role definitions, its Dapr
+workflow, domain acceptance and all knowledge writes through its controlled
+application boundary. Its .NET/Aspire/Dapr/Marten stack and independent product
+mandate remain intact. AgentOS would admit and supervise execution, enforce worker
+identity/scope/resource limits, handle cancellation and return durable execution
+receipts. Workers return bounded structured proposals and provenance, not direct
+database writes. A completed job is not proof that its findings are true. Verifier
+work must inspect underlying evidence independently of the Curator's conclusion;
+MWB preserves disagreement and uncertainty and checks current revisions before
+applying changes. No report can mint owner authority or override owner corrections.
+
+Carry stable maintenance-run and delegated-attempt identities across both systems.
+Workflow retries must reconcile existing jobs; lost execution and application
+receipts must not duplicate workers or knowledge changes. Revalidate permissions
+and revisions when applying results, including late results after cancellation,
+source revocation or a newer correction. The current restricted companion API
+does not itself provide the required job or maintenance-write authority.
+
+Avoid a circular availability dependency: MWB retrieval, inspection and indexing
+continue when AgentOS is unavailable, while affected maintenance is visibly
+deferred within bounded queue/deadline policies. AgentOS remains useful without
+MWB. Jobs receive selected evidence or scoped retrieval, and cannot wait on their
+own maintenance cycle for input. Bound and deduplicate follow-up triggers. Keep
+maintenance transcripts outside the primary conversation, returning concise
+results and evidence references instead. Existing source/provider permissions
+still apply; storing data in MWB does not authorize sending it to a cloud model.
+
+Current bounded maintenance is deterministic and fixture-tested; neither it nor
+AgentOS's restricted consumer/relay checks establish this model-backed integration.
+Before adopting it, demonstrate one synthetic project with a Curator proposal and
+independent Verifier result, including duplicate/lost receipts, cancellation,
+changed revisions, denied sources and executor unavailability. Compare knowledge
+quality, resource use and owner effort against the deterministic baseline. No
+runtime, source access or implementation change is authorized by documenting this
+proposal. Documentation is tracked in `mwb-ea7.12.4` and `agentos-7up.14`.
+
 ## What the available evidence says
 
 Stack Overflow's 2026 Developer Survey reports 30,903 valid responses across
