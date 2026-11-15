@@ -12,18 +12,92 @@ builder.AddNpgsqlDataSource("workbench");
 builder.Services.AddWorkbenchPersistence();
 builder.Services.AddSingleton<SourceParserDispatcher>();
 builder.Services.AddSingleton<FixtureCandidateExtractor>();
+builder.Services.AddSingleton<MemoryMaintenancePlanner>();
 builder.Services.AddDaprWorkflow(options =>
 {
     options.RegisterWorkflow<MemoryIngestionWorkflow>();
     options.RegisterWorkflow<MemoryIngestionWorkflowV2>();
+    options.RegisterWorkflow<MemoryMaintenanceWorkflow>();
     options.RegisterActivity<ExtractSessionActivity>();
     options.RegisterActivity<GetPendingCandidateCountActivity>();
     options.RegisterActivity<ApplyReviewDecisionActivity>();
     options.RegisterActivity<MarkReviewedActivity>();
+    options.RegisterActivity<RunMemoryMaintenanceActivity>();
 });
 
 var app = builder.Build();
 app.MapGet("/health", () => Results.Ok(new { status = "ready", appId }));
+
+app.MapPost("/internal/memory/{memoryId}/schedule", async (
+    string memoryId,
+    MemoryMaintenanceScheduleRequest request,
+    AgentMemoryRepository repository,
+    DaprWorkflowClient workflowClient,
+    CancellationToken cancellationToken) =>
+{
+    if (request.MaxItems is < 1 or > 1000 || string.IsNullOrWhiteSpace(request.Project))
+    {
+        return Results.BadRequest(new { error = "An exact project and a maintenance budget from 1 to 1000 are required." });
+    }
+
+    var memory = await repository.GetAsync(memoryId, cancellationToken);
+    if (memory is null || !string.Equals(memory.Project, request.Project.Trim(), StringComparison.Ordinal))
+    {
+        return Results.NotFound(new { error = "Memory was not found in the exact project scope." });
+    }
+
+    var workflowInstanceId = $"maintain-v1-{memory.Id}";
+    var state = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
+    var recoveredTerminalWorkflow = false;
+    if (state?.RuntimeStatus is WorkflowRuntimeStatus.Failed or WorkflowRuntimeStatus.Terminated)
+    {
+        try
+        {
+            await workflowClient.PurgeInstanceAsync(workflowInstanceId, cancellationToken);
+            state = null;
+            recoveredTerminalWorkflow = true;
+        }
+        catch
+        {
+            state = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
+            if (state?.RuntimeStatus is WorkflowRuntimeStatus.Failed or WorkflowRuntimeStatus.Terminated)
+            {
+                throw;
+            }
+        }
+    }
+
+    if (state is null)
+    {
+        try
+        {
+            await workflowClient.ScheduleNewWorkflowAsync(
+                MemoryMaintenanceWorkflow.WorkflowName,
+                workflowInstanceId,
+                new MemoryMaintenanceWorkflowInput(memory.Id, memory.Project, request.MaxItems));
+        }
+        catch (Exception exception)
+        {
+            var afterFailure = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
+            if (afterFailure is null)
+            {
+                throw new InvalidOperationException("The maintenance workflow could not be scheduled.", exception);
+            }
+        }
+    }
+
+    var current = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId)
+        ?? throw new InvalidOperationException("The scheduled maintenance workflow could not be found.");
+    return Results.Accepted($"/internal/workflows/{workflowInstanceId}", new
+    {
+        memoryId = memory.Id,
+        workflowInstanceId,
+        workflowExists = current.Exists,
+        workflowStatus = current.RuntimeStatus.ToString(),
+        recoveredTerminalWorkflow,
+        maxItems = request.MaxItems
+    });
+});
 
 app.MapPost("/internal/imports/{archiveId}/schedule", async (
     string archiveId,
@@ -198,3 +272,4 @@ static async Task<WorkflowState?> TryGetWorkflowStateAsync(
 
 internal sealed record ReviewNotificationRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
 internal sealed record ReviewNotificationResponse(bool Accepted, bool AlreadyPersisted, bool ReviewPersisted, ReviewDecision? CurrentDecision);
+internal sealed record MemoryMaintenanceScheduleRequest(string Project, int MaxItems);

@@ -49,6 +49,28 @@ public sealed class ProjectContextComposerTests
     }
 
     [Fact]
+    public void Rejected_correction_does_not_silently_supersede_an_accepted_claim()
+    {
+        var claim = Candidate(
+            "claim",
+            "/work/a",
+            CandidateCategory.Assertion,
+            ReviewDecision.Accepted,
+            supersededByCandidateIds: ["rejected-correction"]);
+        var rejectedCorrection = Candidate(
+            "rejected-correction",
+            "/work/a",
+            CandidateCategory.Correction,
+            ReviewDecision.Rejected,
+            supersedesCandidateIds: ["claim"]);
+
+        var context = _composer.Compose("/work/a", [claim, rejectedCorrection]);
+
+        Assert.Equal("claim", Assert.Single(context.Findings).Id);
+        Assert.Empty(context.SupersededFindings);
+    }
+
+    [Fact]
     public void Separates_source_requests_and_abstains_when_no_reviewed_finding_exists()
     {
         var request = Candidate("request", "/work/a", CandidateCategory.Request, ReviewDecision.Accepted);
@@ -60,6 +82,49 @@ public sealed class ProjectContextComposerTests
         Assert.Equal("request", Assert.Single(context.SourceRequests).Id);
         Assert.Empty(context.Findings);
         Assert.Contains("no execution or permission authority", context.Authority);
+    }
+
+    [Fact]
+    public void Retrieves_active_agent_observations_with_explicit_authority_and_verification_state()
+    {
+        var memory = AgentMemory("memory", MemoryLifecycle.Active, MemoryVerification.Unverified);
+
+        var context = _composer.Compose("/work/a", [], [memory]);
+
+        Assert.False(context.Abstained);
+        var retrieved = Assert.Single(context.Memories);
+        Assert.Equal(MemoryAuthority.AgentObservation, retrieved.Authority);
+        Assert.Equal(MemoryVerification.Unverified, retrieved.Verification);
+        Assert.Contains("not verified facts or owner-approved decisions", context.Authority);
+    }
+
+    [Fact]
+    public void Separates_disputed_and_stale_memory_from_current_retrieval()
+    {
+        var disputed = AgentMemory("disputed", MemoryLifecycle.Disputed, MemoryVerification.Refuted);
+        var stale = AgentMemory("stale", MemoryLifecycle.Stale, MemoryVerification.Unverified);
+
+        var context = _composer.Compose("/work/a", [], [disputed, stale]);
+
+        Assert.True(context.Abstained);
+        Assert.Empty(context.Memories);
+        Assert.Equal("disputed", Assert.Single(context.DisputedMemories).Id);
+        Assert.Equal("stale", Assert.Single(context.StaleMemories).Id);
+    }
+
+    [Fact]
+    public void Expired_active_memory_is_never_returned_as_current_even_before_a_sweep_updates_it()
+    {
+        var expired = AgentMemory("expired-active", MemoryLifecycle.Active, MemoryVerification.Unverified) with
+        {
+            ValidUntilUtc = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero)
+        };
+
+        var context = _composer.Compose("/work/a", [], [expired]);
+
+        Assert.True(context.Abstained);
+        Assert.Empty(context.Memories);
+        Assert.Equal(expired.Id, Assert.Single(context.StaleMemories).Id);
     }
 
     private static KnowledgeCandidate Candidate(
@@ -93,4 +158,27 @@ public sealed class ProjectContextComposerTests
             ReviewDecision = decision
         };
     }
+
+    private static AgentMemoryRecord AgentMemory(
+        string id,
+        MemoryLifecycle lifecycle,
+        MemoryVerification verification) => new()
+        {
+            Id = id,
+            SubmissionId = $"submission-{id}",
+            Project = "/work/a",
+            Text = id,
+            SubmittedBy = "agent",
+            SubmittedAtUtc = DateTimeOffset.UtcNow,
+            Kind = AgentMemoryKind.Observation,
+            Authority = MemoryAuthority.AgentObservation,
+            Evidence = new MemoryEvidence
+            {
+                SourceType = "synthetic-session",
+                SourceId = "session-a",
+                Locator = $"turn/{id}"
+            },
+            Lifecycle = lifecycle,
+            Verification = verification
+        };
 }

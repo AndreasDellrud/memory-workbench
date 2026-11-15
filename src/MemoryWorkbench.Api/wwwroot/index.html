@@ -9,7 +9,8 @@
     body { max-width: 1080px; margin: 0 auto; padding: 2rem 1.2rem 5rem; }
     h1, h2, h3 { line-height: 1.2; } h1 { color: #a9e5bf; }
     section, article { border: 1px solid #35453b; border-radius: 10px; padding: 1rem; margin: 1rem 0; background: #171f1a; }
-    button, input { font: inherit; padding: .55rem .8rem; border-radius: 6px; border: 1px solid #688174; }
+    button, input, textarea { font: inherit; padding: .55rem .8rem; border-radius: 6px; border: 1px solid #688174; }
+    input, textarea { background:#0c100e; color:#e8eee9; } textarea { width:min(100%, 52rem); min-height:5rem; display:block; }
     button { cursor: pointer; background: #b7edc7; color: #102015; font-weight: 650; }
     button.secondary { background: transparent; color: #d8e7dc; } button:disabled { opacity: .55; cursor: wait; }
     a { color: #9bd6fa; } .muted { color: #acbbb0; } .error { color: #ffb6aa; white-space: pre-wrap; }
@@ -21,7 +22,14 @@
   </style>
 </head>
 <body>
-  <header><h1>Memory Workbench</h1><p class="muted">Selected source archive, evidence-linked candidates, explicit review and proposed handoff.</p></header>
+  <header><h1>Memory Workbench</h1><p class="muted">Evidence-linked agent memory, bounded maintenance, and exact-scope inspection.</p></header>
+  <section>
+    <h2>Inspect agent memory</h2>
+    <p>Agents submit evidence-linked observations through the API or MCP. Retained observations are not automatically verified or owner-approved. Load one exact project scope to inspect current, stale, disputed, duplicate and superseded records. Corrections remain linked to the original history.</p>
+    <form id="memory-scope" class="row"><label>Exact project scope <input id="memory-project" size="48" required placeholder="/home/you/project"></label><button>Load memory</button></form>
+    <p id="memory-message" role="status" class="muted"></p>
+    <div id="memories"></div>
+  </section>
   <section>
     <h2>Import a selected source</h2>
     <p>Choose either a declared-synthetic <code>.json</code> fixture or a Codex rollout <code>.jsonl</code> export. Only the selected file is read; this app never scans local session histories. Upload only a source you are authorized to import. Files may be up to 16 MiB. Source text remains untrusted evidence and is never executed.</p>
@@ -34,6 +42,8 @@
     const sources = document.querySelector('#sources');
     const detail = document.querySelector('#detail');
     const uploadMessage = document.querySelector('#upload-message');
+    const memories = document.querySelector('#memories');
+    const memoryMessage = document.querySelector('#memory-message');
     const esc = value => String(value ?? '—');
     async function request(url, options) {
       const response = await fetch(url, options);
@@ -57,6 +67,31 @@
           card.append(open); sources.append(card);
         }
       } catch (error) { sources.textContent = `Could not load sources: ${error.message}`; }
+    }
+    async function showMemories(project) {
+      memories.replaceChildren(); memoryMessage.textContent='Loading scoped memory…';
+      try {
+        const rows=await request(`/api/memory?project=${encodeURIComponent(project)}`);
+        memoryMessage.textContent=rows.length ? `${rows.length} record${rows.length===1?'':'s'} in exact scope ${project}.` : `No memory records exist for exact scope ${project}.`;
+        for (const item of rows) memories.append(memoryCard(item));
+      } catch (error) { memoryMessage.textContent=`Could not load memory: ${error.message}`; }
+    }
+    function memoryCard(item) {
+      const card=document.createElement('article'); card.className='candidate'; card.dataset.status=item.lifecycle;
+      const heading=document.createElement('h3'); heading.textContent=`${item.kind} · ${item.lifecycle} · ${item.verification}`; card.append(heading);
+      card.append(field('Authority',item.authority),field('Submitted by',item.submittedBy),field('Submitted at',item.submittedAtUtc));
+      const text=document.createElement('pre'); text.textContent=item.text; card.append(text);
+      card.append(field('Evidence',`${item.evidence.sourceType} · ${item.evidence.sourceId} · ${item.evidence.locator}`));
+      if (item.uncertainty) card.append(field('Uncertainty',item.uncertainty));
+      if (item.relatedMemoryId) card.append(field('Related memory',item.relatedMemoryId));
+      if (item.duplicateOfMemoryId) card.append(field('Duplicate of',item.duplicateOfMemoryId));
+      if (item.supersededByMemoryId) card.append(field('Superseded by',item.supersededByMemoryId));
+      const history=document.createElement('button'); history.className='secondary'; history.textContent='Show history'; history.onclick=async()=>{
+        history.disabled=true;
+        try { const entries=await request(`/api/memory/${item.id}/history`); const pre=document.createElement('pre'); pre.textContent=entries.map(entry=>`${entry.atUtc} · ${entry.transition} · ${entry.lifecycle}/${entry.verification}\n${entry.reason}`).join('\n\n'); card.append(pre); history.remove(); }
+        catch(error) { history.disabled=false; memoryMessage.textContent=`Could not load history: ${error.message}`; }
+      }; card.append(history);
+      return card;
     }
     function field(label, value) { const p=document.createElement('p'); const strong=document.createElement('strong'); strong.textContent=`${label}: `; p.append(strong, document.createTextNode(esc(value))); return p; }
     async function showSource(id) {
@@ -149,6 +184,9 @@
       try { const {token}=await request('/api/antiforgery'); const result=await request('/api/imports',{method:'POST',headers:{'RequestVerificationToken':token},body:new FormData(event.currentTarget)}); uploadMessage.textContent=`Archived ${result.archiveId}; workflow ${result.workflowStatus}. Original bytes preserved.`; event.currentTarget.reset(); await refresh(); await showSource(result.archiveId); }
       catch(error) { uploadMessage.textContent=`Import request ended with: ${error.message}. The response includes an archive id when archiving succeeded; refresh to inspect it.`; await refresh(); }
       finally { button.disabled=false; }
+    });
+    document.querySelector('#memory-scope').addEventListener('submit',async event=>{
+      event.preventDefault(); await showMemories(document.querySelector('#memory-project').value.trim());
     });
     document.querySelector('#refresh').onclick=refresh;
     refresh();

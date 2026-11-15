@@ -14,11 +14,14 @@ public static class WorkbenchPersistenceExtensions
             options.DatabaseSchemaName = "memory_workbench";
             options.AutoCreateSchemaObjects = AutoCreate.CreateOrUpdate;
             options.Schema.For<KnowledgeCandidate>().UseOptimisticConcurrency(true);
+            options.Schema.For<AgentMemoryRecord>().UseOptimisticConcurrency(true);
+            options.Schema.For<MemoryMaintenanceRun>().UseOptimisticConcurrency(true);
         })
         .UseLightweightSessions()
         .UseNpgsqlDataSource();
 
         services.AddScoped<WorkbenchRepository>();
+        services.AddScoped<AgentMemoryRepository>();
         return services;
     }
 }

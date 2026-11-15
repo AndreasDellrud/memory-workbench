@@ -15,6 +15,7 @@ builder.Services.AddWorkbenchPersistence();
 builder.Services.AddSingleton<SourceParserDispatcher>();
 builder.Services.AddSingleton<HandoffComposer>();
 builder.Services.AddSingleton<ProjectContextComposer>();
+builder.Services.AddScoped<AgentMemorySubmissionCoordinator>();
 builder.Services.AddMcpServer()
     .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
     .WithTools<ProjectContextTools>();
@@ -57,6 +58,7 @@ app.MapGet("/api/dashboard", async (
 app.MapGet("/api/context", async (
     string? project,
     WorkbenchRepository repository,
+    AgentMemoryRepository memoryRepository,
     ProjectContextComposer composer,
     CancellationToken cancellationToken) =>
 {
@@ -66,8 +68,104 @@ app.MapGet("/api/context", async (
     }
 
     var scope = project.Trim();
-    var candidates = await repository.GetCandidatesForProjectAsync(scope, cancellationToken);
-    return Results.Ok(composer.Compose(scope, candidates));
+    var candidatesTask = repository.GetCandidatesForProjectAsync(scope, cancellationToken);
+    var memoriesTask = memoryRepository.GetForProjectAsync(scope, cancellationToken);
+    await Task.WhenAll(candidatesTask, memoriesTask);
+    return Results.Ok(composer.Compose(scope, await candidatesTask, await memoriesTask));
+});
+
+app.MapPost("/api/memory/submissions", async (
+    AgentMemorySubmission submission,
+    AgentMemorySubmissionCoordinator coordinator,
+    CancellationToken cancellationToken) =>
+{
+    try
+    {
+        var outcome = await coordinator.SubmitAsync(submission, cancellationToken);
+        return outcome.MaintenanceQueued
+            ? Results.Accepted($"/api/memory/{outcome.Memory.Id}", outcome)
+            : Results.Json(outcome, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (MemorySubmissionConflictException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
+    catch (ArgumentException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
+});
+
+app.MapGet("/api/memory", async (
+    string? project,
+    AgentMemoryRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(project) || project.Length > 4096)
+    {
+        return Results.BadRequest(new { error = "An exact project scope is required." });
+    }
+
+    return Results.Ok(await repository.GetForProjectAsync(project.Trim(), cancellationToken));
+});
+
+app.MapGet("/api/memory/{memoryId}", async (
+    string memoryId,
+    AgentMemoryRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var memory = await repository.GetAsync(memoryId, cancellationToken);
+    return memory is null ? Results.NotFound() : Results.Ok(memory);
+});
+
+app.MapGet("/api/memory/{memoryId}/history", async (
+    string memoryId,
+    AgentMemoryRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    var memory = await repository.GetAsync(memoryId, cancellationToken);
+    return memory is null
+        ? Results.NotFound()
+        : Results.Ok(await repository.GetHistoryAsync(memoryId, cancellationToken));
+});
+
+app.MapGet("/api/memory-maintenance/runs", async (
+    string? project,
+    AgentMemoryRepository repository,
+    CancellationToken cancellationToken) =>
+{
+    if (string.IsNullOrWhiteSpace(project) || project.Length > 4096)
+    {
+        return Results.BadRequest(new { error = "An exact project scope is required." });
+    }
+
+    return Results.Ok(await repository.GetMaintenanceRunsAsync(project.Trim(), cancellationToken));
+});
+
+app.MapPost("/api/memory/{memoryId}/maintenance", async (
+    string memoryId,
+    MaintenanceRetryRequest request,
+    AgentMemoryRepository repository,
+    AgentMemorySubmissionCoordinator coordinator,
+    CancellationToken cancellationToken) =>
+{
+    var memory = await repository.GetAsync(memoryId, cancellationToken);
+    if (memory is null)
+    {
+        return Results.NotFound();
+    }
+
+    try
+    {
+        var outcome = await coordinator.RetryMaintenanceAsync(memory, request.MaxItems, cancellationToken);
+        return outcome.MaintenanceQueued
+            ? Results.Accepted($"/api/memory/{memory.Id}", outcome)
+            : Results.Json(outcome, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (ArgumentOutOfRangeException exception)
+    {
+        return Results.BadRequest(new { error = exception.Message });
+    }
 });
 
 app.MapPost("/api/imports", async (
@@ -380,3 +478,4 @@ internal sealed record WorkflowStatusResponse(bool Exists, string Status, DateTi
 internal sealed record ReviewRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
 internal sealed record ReviewNotificationRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
 internal sealed record ReviewNotificationResponse(bool Accepted, bool AlreadyPersisted, bool ReviewPersisted, ReviewDecision? CurrentDecision);
+internal sealed record MaintenanceRetryRequest(int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);

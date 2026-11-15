@@ -17,6 +17,15 @@ milestones with explicit acceptance and durable successor handoffs, and keep
 progressing until the objective is satisfied or a real owner decision blocks the
 next dependent step. Continue unaffected work while questions are pending.
 
+## Owner clarification: memory without manual curation
+
+The owner-approved [autonomous maintenance plan](docs/product-market-decision.md#owner-decision-autonomous-memory-and-bounded-maintenance)
+is part of the product objective. Build agent capture and retrieval with bounded
+Curator and Verifier runs; initially cover Librarian duties through indexing and
+targeted maintenance. Routine operation must not require owner uploads or record
+approvals. Preserve source permissions and instruction authority. The acceptance
+scenario is successful fresh-session continuity without owner curation.
+
 ## Starting point and evidence
 
 Read current global/repository instructions, README.md, PROJECT-BRIEF.md,

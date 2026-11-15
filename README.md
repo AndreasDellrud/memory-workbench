@@ -6,23 +6,55 @@ The accepted first product hypothesis, release gates and evidence limits are in
 [the product decision](docs/product-market-decision.md); the owner-approved scope
 and execution authority are in [the CTO mandate](CTO-MANDATE.md).
 
+The target workflow is autonomous capture, bounded internal maintenance and
+agent retrieval, with owner inspection and correction rather than routine manual
+curation. See [the accepted maintenance plan](docs/product-market-decision.md#owner-decision-autonomous-memory-and-bounded-maintenance).
+The interfaces below describe the current implementation, not that completed target.
+
 ## Current runnable slice
 
-The implementation remains an experimental workbench for archiving a selected
-source, reviewing evidence-linked knowledge candidates, and composing a scoped
-successor handoff. It accepts declared-synthetic
+The implementation is an experimental vertical slice for agent-submitted,
+evidence-linked observations and scoped successor retrieval. Submissions use a
+stable caller id, exact project scope, actor, evidence locator and uncertainty.
+The same id and payload is idempotent; changing the payload under an existing id
+is an explicit conflict. A durable Dapr workflow runs bounded Curator and
+Verifier roles over the single Marten/PostgreSQL store. The current role logic is
+deterministic and fixture-testable: it reconciles exact duplicates, corrections,
+conversation and explicit expiry without making provider calls. Caller-reported
+verification signals are retained but cannot promote or refute a claim. This is
+the policy and recovery foundation for later model-backed agent runs, not evidence
+that semantic extraction or independent live-source verification is complete.
+
+Ordinary observations can become active without per-record owner approval, but
+they remain `AgentObservation` and `Unverified` until a trusted verifier actually
+examines the underlying evidence. Conversation is excluded from knowledge;
+expired records remain inspectable as stale and are filtered at retrieval time
+even before a maintenance sweep records that transition.
+Maintenance cannot supersede an owner correction or grant instruction, permission
+or owner-decision authority. The local UI can inspect exact-scope records and
+their history. It intentionally has no owner-correction write until a narrow,
+authenticated Pilot Inbox decision integration exists; accepting a caller-supplied
+owner name would not establish owner authority.
+
+The earlier source-review path remains available for archiving a selected source,
+reviewing evidence-linked knowledge candidates, and composing a scoped successor
+handoff. It accepts declared-synthetic
 `memory-workbench-synthetic-session-v1` JSON fixtures and explicitly uploaded
 OpenAI Codex rollout JSONL exports. Choose only files you are authorized to
 import. The app reads no other files and never scans local session histories.
 Each upload is limited to 16 MiB. Codex `cwd` is retained as a source-reported
 working directory; it does not verify project membership or source authenticity.
 The adapter does not infer general meaning from arbitrary transcript records.
-Reviewed findings can be retrieved for one exact reported project through
+Reviewed imports and active agent memory can be retrieved for one exact project through
 `GET /api/context?project=...` or the read-only Streamable HTTP MCP endpoint at
 `/mcp` using the `get_project_context` tool. Retrieval never performs fuzzy or
 cross-project matching and returns an explicit abstention when no accepted current
-finding exists. Source requests and coordination records remain separate evidence
-and grant no execution or permission authority.
+finding or retained current observation exists. Source requests and coordination
+records remain separate evidence and grant no execution or permission authority.
+Agents submit an observation through `POST /api/memory/submissions` or the
+idempotent MCP `submit_memory_observation` tool. The broader HTTP contract also
+supports reported outcomes, evidence-linked corrections, verification evidence,
+conversation classification, maintenance retry, history and run inspection.
 
 ## Run locally
 
@@ -44,8 +76,8 @@ history. Dapr's local Redis from `dapr init` stores workflow state. Wolverine is
 optional and is not included in this slice.
 
 The MCP endpoint uses the official C# SDK in stateless Streamable HTTP mode. It
-currently exposes retrieval only: no import, review, correction, execution, or
-permission-granting tool is available over MCP.
+exposes exact-scope retrieval and one narrow observation-submission tool. MCP has
+no import, owner-correction, execution or permission-granting tool.
 
 `./scripts/setup-local.sh` prepares local tool downloads. PostgreSQL catalogue
 data uses the named `memory-workbench-postgres-data` volume and the AppHost's
@@ -56,8 +88,12 @@ during validation are left running. Stop the AppHost with Ctrl+C when done.
 ## Validate
 
 ```bash
-mise exec dotnet@10.0.401 -- dotnet test tests/MemoryWorkbench.Core.Tests/MemoryWorkbench.Core.Tests.csproj
+mise exec dotnet@10.0.401 -- dotnet test MemoryWorkbench.slnx
 ```
+
+The PostgreSQL recovery tests run when `MEMORY_WORKBENCH_TEST_DATABASE` names a
+disposable or authorized test database. They otherwise skip rather than silently
+using product data.
 
 See [docs/experiment.md](docs/experiment.md) for the stack compatibility record,
 acceptance evidence, and limitations.

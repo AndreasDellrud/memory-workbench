@@ -165,6 +165,96 @@ The first milestone stops at a runnable local application with evidence-backed
 review and a proposed handoff. A fresh-session takeover and human visual
 acceptance remain later experiments.
 
+## Autonomous continuity vertical slice (mwb-ea7.12)
+
+Implementation and local acceptance on 2026-11-15 used synthetic records only.
+No private rollout, companion-project data, provider credential or new provider
+permission was read or configured.
+
+The slice adds a separate autonomous-memory contract rather than relabeling the
+manual review flag as truth. Agent submissions preserve a stable submission id,
+exact project, submitting identity, evidence source and locator, uncertainty and
+optional validity window. Current lifecycle, verification and authority are
+independent fields. Ordinary observations can be retained as active without human
+approval while remaining explicitly unverified and non-owner-authoritative.
+Conversation is excluded from active retrieval. Exact duplicates, expiry,
+corrections and caller-reported verification signals retain auditable history.
+Reported support or refutation does not alter a claim until a trusted Verifier
+examines the underlying evidence. Owner correction exists as a trusted persistence
+contract, but no HTTP, MCP or UI caller can mint owner authority in this slice.
+
+A versioned Dapr workflow invokes sequential bounded Curator and Verifier
+activities. Each activity records its numerical item budget and terminal counts
+in Marten and is idempotent under Dapr's at-least-once activity semantics. The
+current role implementation is deterministic policy code exercised with synthetic
+fixtures. It does not call a model and does not establish the later acceptance of
+a provider-backed Curator or Verifier independently examining private evidence.
+Exact-project Marten queries and the shared context composer provide the initial
+targeted Librarian/indexing duty; no vector service or competing execution harness
+was added.
+
+Automated validation:
+
+- Core tests passed 35/35 and cover lifecycle, authority, caller-reported verification isolation,
+  duplicate distinctions, active expiry, correction protection, unsupported
+  claims, conversation and rejected-correction currentness cases.
+- PostgreSQL integration tests passed 5/5 against the local PostgreSQL
+  resource with a generated disposable schema per test. They cover concurrent
+  duplicate submission, overlapping maintenance, stale owner-correction rejection,
+  process/store reopen, idempotent maintenance replay, fresh-session retrieval,
+  retained uncertainty/authority and the earlier review recovery path. Aggregate
+  runs skip these tests when no explicit test database is supplied.
+- The solution build, formatter, HTML JavaScript parse and diff checks are part of
+  final integration validation; exact final results are recorded in Beads.
+
+Live local acceptance through the supported Aspire/Dapr stack:
+
+- `postgres`, `worker` and `api` reached healthy state. One synthetic working
+  session submitted an observation through HTTP without upload or per-record
+  review. The Dapr workflow completed one Curator and one Verifier run with a
+  budget of 100; each examined one item and reported `budgetExhausted: false`.
+  Curator retained the observation. Verifier found no independent evidence and
+  left it `Unverified` rather than promoting it.
+- Same-id/same-payload retry returned the existing logical memory and completed
+  workflow; same-id/different-payload returned an explicit conflict.
+- A stateless MCP client listed exactly `get_project_context` and
+  `submit_memory_observation`, then retrieved the exact scoped record with its
+  evidence locator and uncertainty.
+- A genuinely fresh Codex session was given only the MCP endpoint and exact
+  synthetic project scope. It recovered the observation and provenance, treated
+  `Active` as retained rather than verified, preserved the synthetic-evidence
+  limitation, and correctly inferred no instruction, permission or owner approval.
+  It did not inspect repository files, docs, Git, Beads or another session.
+- An independent security review found that a caller-supplied owner identity on
+  HTTP could manufacture owner authority. The route and UI write control were
+  removed. The trusted persistence contract rejects a second correction made
+  from an already-superseded stale view; a future Pilot Inbox integration must
+  authenticate the durable owner decision before calling it.
+- The `worker` resource was stopped while a second submission was made. The
+  PostgreSQL record was observable as `Pending` while maintenance was unavailable.
+  After only the worker resource restarted, the held Dapr invocation scheduled
+  the workflow; Curator and Verifier both completed once and the record became
+  active/unverified. This validates one real outage boundary, not arbitrary host,
+  Redis or mid-external-effect failure.
+- The final adversarial review was reproduced against the live stack. A caller's
+  separate `Supports` report remained `AgentVerificationReport` and did not change
+  the observation from `Unverified`. A running maintenance instance was forcibly
+  terminated through Dapr, the supported retry endpoint purged and rescheduled the
+  terminal instance, both idempotent activities completed, and the workflow reached
+  `Completed`. Concurrent project maintenance also passed a PostgreSQL race test.
+- No owner-correction write route is exposed by HTTP, MCP or the UI. The repository's
+  trusted owner-correction contract remains covered by a database test that rejects
+  a second correction from a stale, already-superseded target view.
+- A second bounded read-only review of the corrected worktree found no remaining
+  blocking or high-severity defect in the six reported findings. It explicitly did
+  not accept the still-pending trusted Verifier or Pilot Inbox owner-correction scope.
+
+These checks prove a coherent synthetic continuity path and bounded deterministic
+maintenance policy. They do not prove model judgment quality, private-source
+enrollment, query-level relevance, human visual acceptance, market demand or a
+productivity improvement. The evaluation task `mwb-ea7.7` owns comparative quality
+and intervention measurement after this implementation is integrated.
+
 ## Review persistence consistency follow-up (mwb-ea7.1)
 
 Implementation handoff on 2026-11-13, based on commit `a1b371a`. New imports use

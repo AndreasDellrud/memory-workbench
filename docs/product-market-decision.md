@@ -23,8 +23,9 @@ owner, so the developer can continue without treating an old assertion as
 current truth or an ingested instruction as authority.
 
 **Reversible first delivery model:** a single-user, local-first application on
-the developer's workstation, with an explicit import/review surface and a
-read-only retrieval/export interface. Start with one concrete coding-agent
+the developer's workstation, with autonomous agent capture, maintenance and scoped retrieval, plus a
+human inspection/correction surface. The current import/review and read-only
+retrieval interfaces are an incremental implementation, not the final workflow. Start with one concrete coding-agent
 source format and a documented portable output; add other import adapters only
 after the core provenance and review flow is useful. Do not start with a hosted
 multi-tenant service, team workspace, shared memory service or paid model
@@ -36,6 +37,76 @@ by research. The narrower repeat-session developer is chosen because the owner
 objective and current prototype both center on project continuity, source
 provenance and coding-agent handoffs. No interviews or observed customer
 behavior have been supplied.
+
+## Owner decision: autonomous memory and bounded maintenance
+
+Accepted by Andreas on 2026-11-13. This clarification supersedes manual import
+and per-record human review as the intended routine product workflow. The owner
+has neither the time nor the need to curate a large database of decisions and
+lessons. Memory must reduce workload, including the work of maintaining memory.
+This is a target requirement, not a claim that autonomous operation exists today.
+
+Working agents retrieve relevant scoped knowledge when starting or resuming work
+and submit selective, evidence-linked findings at meaningful checkpoints. The
+system reconciles duplicates, corrections, contradictions and stale knowledge.
+The UI provides inspection, correction, export and deletion; routine operation
+must not depend on the owner opening it or approving every observation. Preserve
+assertions, verification evidence, owner decisions and uncertainty as distinct
+states. Repetition or agreement between agents is not independent verification.
+
+### Internal maintenance responsibilities
+
+| Role | Responsibility |
+| --- | --- |
+| Curator | Extract useful findings from authorized sources, attach provenance, merge duplicates and propose corrections; avoid retaining every conversational detail as knowledge. |
+| Verifier | Independently examine consequential claims, contradictions and stale findings; distinguish reported outcomes from observed validation. |
+| Librarian | Maintain retrieval relevance, scope and indexing; investigate failed retrieval and knowledge gaps, and retire obsolete material from active retrieval without silently erasing evidence. |
+
+Start with bounded Curator and Verifier agent runs. Ordinary indexing code and
+targeted maintenance runs initially cover Librarian duties; introduce a separate
+Librarian agent when retrieval problems justify independent judgment. These are
+persistent responsibilities with temporary execution, not two or three endlessly
+running conversations. Trigger work from new material, contradictions, failed
+retrieval or bounded scheduled reviews. Define per-run scope, resource limits,
+stopping conditions and retry limits; avoid model polling when no work exists.
+
+All roles use one authoritative knowledge store, explicit write ownership and
+traceable changes. Keep verification independent of the curator's conclusions
+by checking underlying evidence. Record unresolved disagreements rather than
+forcing consensus. Routine maintenance does not require owner approval, but
+maintenance agents cannot change owner decisions, active working instructions,
+source access or their own permissions. Proposed system improvements follow the
+existing task and authorization workflow.
+
+### Owner involvement and companion boundaries
+
+The owner configures permitted sources and boundaries, and handles consequential
+ambiguities that require their judgment. Project-scoped source enrollment is a
+product target; this decision does not itself authorize scanning private sessions
+or broaden the current explicitly selected-source permissions. Provider and
+execution permissions likewise remain unchanged.
+
+Continue independently authorized work while questions are pending. Pilot Inbox
+is the separate proposed channel for outstanding owner decisions; integration
+must not make routine memory operation depend on that project's availability.
+A PearlThrush-style conversational proxy can explain and discuss work, but banter,
+brainstorming and hypothetical ideas must not silently become assignments, owner
+decisions, active instructions or durable personal preferences.
+
+### Acceptance: continuity without owner curation
+
+Using authorized sources, one working session submits useful evidence-linked
+knowledge, bounded maintenance reconciles it, and a fresh session retrieves and
+correctly uses it without the owner uploading or approving each record or
+reconstructing the story. The owner can inspect and correct the result.
+
+Include duplicate submissions, contradictory/stale findings, unsupported claims,
+conversation mistaken for instructions, worker interruption and session turnover.
+Verify that uncertainty and authority boundaries survive retrieval, maintenance
+runs terminate, and retries do not duplicate logical changes. Measure owner
+interventions, maintenance usage and retrieval quality against existing
+Beads/docs/handoffs; do not claim reduced workload or better outcomes without
+comparison evidence. Accepted implementation work belongs in Beads, not this page.
 
 ## What the available evidence says
 
@@ -96,7 +167,8 @@ are hypotheses to test. Competitor feature presence is not customer demand.
 
 The initial product should have no hosted memory service, no account requirement,
 no telemetry carrying source content, and no provider calls by default. Users
-must explicitly choose the source files/sessions they import. Preserve the exact
+must authorize the sources eligible for ingestion. The target supports scoped
+enrollment; current operation still requires explicitly selected files/sessions. Preserve the exact
 source and provenance, expose what is retained, support export and deletion, and
 make the destination and data sent to any later model/provider explicit before
 that provider is enabled. Local storage does not itself provide encryption,
@@ -140,7 +212,9 @@ workstation use only when all of the following are demonstrated:
 5. **Repeatable local operation:** setup, health, supported versions, backup,
    restore and deletion steps are reproducible on the declared developer
    workstation platform. No network/provider dependency is hidden.
-6. **Quality evidence:** a human-labeled evaluation set covers answerable,
+6. **Autonomous continuity:** demonstrate the owner-curation-free continuity
+   scenario above, including bounded maintenance and inspectable corrections.
+7. **Quality evidence:** a human-labeled evaluation set covers answerable,
    stale, contradicted, out-of-scope and unsupported questions. Report source
    coverage, unsupported-claim rate, stale/contradiction handling, reviewer
    corrections and latency. Compare with ordinary repo documentation/task
