@@ -35,6 +35,34 @@ credentials and publisher/reader state were removed. Only sanitized receipts
 were retained. The trial URL is retired; this result does not provide a standing
 listener or reusable credential.
 
+## Controlled-host trial — 2026-11-18
+
+A second disposable trial used Memory Workbench `1c7706c` with a pinned AgentOS
+`930bd00` host. The producer published the same reviewed observation once into
+the exact task-project scope and verified its text, uncertainty and provenance
+through restricted context retrieval. It remained `Active`, `AgentObservation`
+and `Unverified`. A private launcher verified the approved host binaries and
+injected the exact scope, record selector and ephemeral credential. AgentOS alone
+owned invocation and stop handling for the host, controlled service and model.
+
+After the setup baseline was frozen, producer request metadata recorded exactly
+one additional `GET /api/context`, returning HTTP 200 at
+`2026-11-18T12:59:54.640Z`. The producer operator made no requests during that
+window. AgentOS recorded one authenticated turn reaching `Diagnosed`, with two
+current authorized reads and citations to that attempt's journal/status evidence.
+
+This combines observed live transport with the consumer's recorded outcome.
+Exact live prompt bytes were not captured, so context delivery is inferred from
+the pinned host path and successful request rather than directly observed at the
+model boundary. It does not prove independent historical recall or that the model
+relied on the earlier finding. Producer evidence and cleanup belong to
+`mwb-ea7.12.6`; consumer acceptance and its best-effort runtime cleanup limits
+belong to AgentOS `agentos-7up.4.5` (Agent Mail 819, 822 and 823).
+After AgentOS confirmed host stop, the producer processes, containers, volumes,
+ephemeral credential, publisher state and launcher were removed and independently
+checked absent. The trial URL is retired; sanitized receipts retain the request
+baseline and final delta.
+
 ## Enrollment and startup
 
 Restricted mode is enabled by a present `CompanionAccess` configuration section
