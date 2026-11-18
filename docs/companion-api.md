@@ -1,8 +1,39 @@
 # Restricted companion API
 
 This document describes the local HTTP contract for a companion agent. It is
-fixture-tested; it does not represent live joint acceptance with an AgentOS
-consumer. The AgentOS lead owns consumer integration.
+fixture-tested, and the bounded disposable AgentOS trial below established live
+producer–consumer acceptance. The AgentOS lead owns consumer integration.
+
+## Disposable joint acceptance — 2026-11-18
+
+Memory Workbench `80674b55f26f8ca1e50f8814e2598052a754f80b` served a
+restricted loopback API against a fresh PostgreSQL 18.3 database and isolated
+Dapr 1.15.3 state. The AgentOS exercise was an uncommitted executable built
+against checkout `bfc2cb71967d84b2e4a98c6efc4221cb07e01e3a`, identified by
+SHA-256 `9e11132520f6ad739fa95f7d74b96618821f88f454536ba2b04f40df40df3cca`.
+A private launcher pinned the reviewed input and executable dependencies and
+injected an ephemeral trial credential. No private enrollment or product service
+change was involved.
+
+One AgentOS process submitted the reviewed controlled-service finding, and a
+different process with a fresh empty state directory retrieved the same memory
+through the restricted context endpoint. AgentOS independently compared the
+returned text, evidence locator, uncertainty, caller, project and source against
+the agreed input. The record remained `Active`, `AgentObservation` and
+`Unverified`; storage and retrieval did not promote its authority or certainty.
+The reader did not receive the publication file or publisher outbox.
+
+Before publication, producer checks established an empty context, denial of
+unauthenticated context access, and denial of authenticated alternate routes.
+This trial proves scoped HTTP publication, maintenance and fresh-process recall
+for one reviewed observation. It does not establish model-level use of recalled
+knowledge, private-source enrollment, protected deployment or general process
+confinement. Durable evidence and ownership are recorded in `mwb-ea7.12.5` and
+AgentOS `agentos-7up.4.2` (Agent Mail readiness 802 and consumer acceptance 804).
+After acceptance, the trial processes, containers, anonymous volumes, launcher,
+credentials and publisher/reader state were removed. Only sanitized receipts
+were retained. The trial URL is retired; this result does not provide a standing
+listener or reusable credential.
 
 ## Enrollment and startup
 
