@@ -1,3 +1,4 @@
+using System.Net;
 using Aspire.Npgsql;
 using Grpc.Core;
 using Dapr.Workflow;
@@ -15,6 +16,8 @@ builder.Services.AddSingleton<FixtureCandidateExtractor>();
 builder.Services.AddSingleton<MemoryMaintenancePlanner>();
 builder.Services.AddSingleton<IVerificationEvidenceReader, AuthorizedSyntheticVerificationEvidenceReader>();
 builder.Services.AddTransient<MemoryMaintenanceExecutor>();
+builder.Services.AddScoped<IAcceptedWorkWorkflowGateway, DaprAcceptedWorkWorkflowGateway>();
+builder.Services.AddScoped<AcceptedWorkRecovery>();
 builder.Services.AddDaprWorkflow(options =>
 {
     options.RegisterWorkflow<MemoryIngestionWorkflow>();
@@ -35,82 +38,39 @@ app.MapGet("/health", () => Results.Ok(new { status = "ready", appId }));
 app.MapPost("/internal/memory/{memoryId}/schedule", async (
     string memoryId,
     MemoryMaintenanceScheduleRequest request,
-    AgentMemoryRepository repository,
-    DaprWorkflowClient workflowClient,
+    AcceptedWorkRepository acceptedWork,
+    IAcceptedWorkWorkflowGateway gateway,
     CancellationToken cancellationToken) =>
 {
-    if (request.MaxItems is < 1 or > 1000
-        || string.IsNullOrWhiteSpace(request.Project)
-        || string.IsNullOrWhiteSpace(request.AttemptId)
-        || request.AttemptId.Length > MemoryMaintenanceAttempt.MaximumAttemptIdLength)
+    try
     {
-        return Results.BadRequest(new
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.Project);
+        var accepted = await acceptedWork.AcceptMaintenanceAsync(memoryId, request.Project.Trim(), request.AttemptId, request.MaxItems, cancellationToken);
+        var dispatch = await gateway.DispatchMaintenanceAsync(accepted, cancellationToken);
+        return Results.Accepted($"/internal/workflows/{accepted.WorkflowInstanceId}", new
         {
-            error = $"An exact project, attempt id up to {MemoryMaintenanceAttempt.MaximumAttemptIdLength} characters, and maintenance budget from 1 to 1000 are required."
+            memoryId,
+            workflowInstanceId = accepted.WorkflowInstanceId,
+            workflowExists = true,
+            workflowStatus = dispatch.WorkflowStatus,
+            recoveredTerminalWorkflow = dispatch.RecoveredTerminalWorkflow,
+            maxItems = accepted.MaxItems
         });
     }
+    catch (AcceptedWorkConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
+    catch (MemoryNotFoundException) { return Results.NotFound(); }
+    catch (MemoryScopeConflictException) { return Results.NotFound(); }
+    catch (ArgumentException exception) { return Results.BadRequest(new { error = exception.Message }); }
+});
 
-    var memory = await repository.GetAsync(memoryId, cancellationToken);
-    if (memory is null || !string.Equals(memory.Project, request.Project.Trim(), StringComparison.Ordinal))
-    {
-        return Results.NotFound(new { error = "Memory was not found in the exact project scope." });
-    }
-
-    var workflowInstanceId = $"maintain-v2-{memory.Id}-{MemoryMaintenanceAttempt.Key(request.AttemptId)}";
-    var state = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
-    var recoveredTerminalWorkflow = false;
-    if (state?.RuntimeStatus is WorkflowRuntimeStatus.Failed or WorkflowRuntimeStatus.Terminated)
-    {
-        try
-        {
-            await workflowClient.PurgeInstanceAsync(workflowInstanceId, cancellationToken);
-            state = null;
-            recoveredTerminalWorkflow = true;
-        }
-        catch
-        {
-            state = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
-            if (state?.RuntimeStatus is WorkflowRuntimeStatus.Failed or WorkflowRuntimeStatus.Terminated)
-            {
-                throw;
-            }
-        }
-    }
-
-    if (state is null)
-    {
-        try
-        {
-            await workflowClient.ScheduleNewWorkflowAsync(
-                MemoryMaintenanceWorkflowV2.WorkflowName,
-                workflowInstanceId,
-                new MemoryMaintenanceWorkflowV2Input(
-                    memory.Id,
-                    memory.Project,
-                    request.MaxItems,
-                    request.AttemptId.Trim()));
-        }
-        catch (Exception exception)
-        {
-            var afterFailure = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId);
-            if (afterFailure is null)
-            {
-                throw new InvalidOperationException("The maintenance workflow could not be scheduled.", exception);
-            }
-        }
-    }
-
-    var current = await TryGetWorkflowStateAsync(workflowClient, workflowInstanceId)
-        ?? throw new InvalidOperationException("The scheduled maintenance workflow could not be found.");
-    return Results.Accepted($"/internal/workflows/{workflowInstanceId}", new
-    {
-        memoryId = memory.Id,
-        workflowInstanceId,
-        workflowExists = current.Exists,
-        workflowStatus = current.RuntimeStatus.ToString(),
-        recoveredTerminalWorkflow,
-        maxItems = request.MaxItems
-    });
+app.MapPost("/internal/recovery/accepted-work", async (
+    AcceptedWorkRecoveryCommand command, HttpContext context, AcceptedWorkRecovery recovery, CancellationToken cancellationToken) =>
+{
+    var address = context.Connection.RemoteIpAddress;
+    if (address is null || !IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    try { return Results.Ok(await recovery.RecoverAsync(command, cancellationToken)); }
+    catch (ArgumentException exception) { return Results.BadRequest(new { error = exception.Message }); }
 });
 
 app.MapPost("/internal/imports/{archiveId}/schedule", async (
@@ -161,92 +121,26 @@ app.MapPost("/internal/imports/{archiveId}/schedule", async (
 });
 
 app.MapPost("/internal/imports/{archiveId}/review-notification", async (
-    string archiveId,
-    ReviewNotificationRequest request,
-    WorkbenchRepository repository,
-    DaprWorkflowClient workflowClient,
-    CancellationToken cancellationToken) =>
+    string archiveId, ReviewNotificationRequest request, AcceptedWorkRepository acceptedWork,
+    IAcceptedWorkWorkflowGateway gateway, CancellationToken cancellationToken) =>
 {
-    if (request.Decision is not ReviewDecision.Accepted and not ReviewDecision.Rejected
-        || string.IsNullOrWhiteSpace(request.CandidateId)
-        || request.CandidateId.Length > 256
-        || string.IsNullOrWhiteSpace(request.Reviewer)
-        || request.Reviewer.Length > 128)
-    {
-        return Results.BadRequest(new { error = "A valid review decision and reviewer are required." });
-    }
-
-    var candidate = await repository.GetCandidateAsync(request.CandidateId, cancellationToken);
-    if (candidate is null || candidate.ArchiveId != archiveId)
-    {
-        return Results.NotFound(new { error = "Candidate was not found in this source archive." });
-    }
-
-    var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
-    if (ingestion is null)
-    {
-        return Results.NotFound(new { error = "Source archive was not found." });
-    }
-
-    if (candidate.ReviewDecision != ReviewDecision.Pending)
-    {
-        if (candidate.ReviewDecision != request.Decision)
-        {
-            return Results.Ok(new ReviewNotificationResponse(false, false, false, candidate.ReviewDecision));
-        }
-
-        if (ingestion.WorkflowInstanceId.StartsWith("ingest-v2-", StringComparison.Ordinal))
-        {
-            return Results.Ok(new ReviewNotificationResponse(false, true, true, candidate.ReviewDecision));
-        }
-
-        await workflowClient.RaiseEventAsync(
-            ingestion.WorkflowInstanceId,
-            MemoryIngestionWorkflow.ReviewEventName,
-            new ReviewSignal(candidate.Id, candidate.ReviewDecision),
-            cancellationToken);
-        return Results.Accepted(
-            $"/internal/workflows/{ingestion.WorkflowInstanceId}",
-            new ReviewNotificationResponse(true, true, true, candidate.ReviewDecision));
-    }
-
-    var isCurrentWorkflow = ingestion.WorkflowInstanceId.StartsWith("ingest-v2-", StringComparison.Ordinal);
-    if (isCurrentWorkflow)
-    {
-        await workflowClient.RaiseEventAsync(
-            ingestion.WorkflowInstanceId,
-            MemoryIngestionWorkflowV2.ReviewEventName,
-            new ReviewDecisionEvent(archiveId, candidate.Id, request.Decision, request.Reviewer.Trim()),
-            cancellationToken);
-
-        return Results.Accepted(
-            $"/internal/workflows/{ingestion.WorkflowInstanceId}",
-            new ReviewNotificationResponse(true, false, false, null));
-    }
-
-    // Existing V1 workflow histories cannot be rewritten to add a persistence activity.
-    // Keep their sync write-and-signal path so those already-waiting instances can finish.
     try
     {
-        await repository.ReviewCandidateAsync(
-            archiveId, candidate.Id, request.Decision, request.Reviewer.Trim(), cancellationToken);
+        var accepted = await acceptedWork.AcceptReviewAsync(archiveId, request.CandidateId, request.Decision, request.Reviewer, cancellationToken);
+        var current = await acceptedWork.ReconcileReviewAsync(archiveId, request.CandidateId, cancellationToken);
+        if (current?.State == AcceptedWorkState.Conflict) return Results.Conflict(new { error = "Accepted review has conflicting durable effects." });
+        if (current?.State == AcceptedWorkState.Applied && accepted.WorkflowVersion != 1)
+            return Results.Ok(new ReviewNotificationResponse(false, true, true, request.Decision));
+        await gateway.DispatchReviewAsync(accepted, cancellationToken);
+        current = await acceptedWork.ReconcileReviewAsync(archiveId, request.CandidateId, cancellationToken);
+        return Results.Accepted($"/internal/workflows/{accepted.WorkflowInstanceId}",
+            new ReviewNotificationResponse(true, false, current?.State == AcceptedWorkState.Applied, null));
     }
-    catch (ReviewConflictException)
-    {
-        var current = await repository.GetCandidateAsync(candidate.Id, cancellationToken);
-        return Results.Ok(new ReviewNotificationResponse(
-            false, false, current?.ReviewDecision != ReviewDecision.Pending, current?.ReviewDecision));
-    }
-
-    await workflowClient.RaiseEventAsync(
-        ingestion.WorkflowInstanceId,
-        MemoryIngestionWorkflow.ReviewEventName,
-        new ReviewSignal(candidate.Id, request.Decision),
-        cancellationToken);
-
-    return Results.Accepted(
-        $"/internal/workflows/{ingestion.WorkflowInstanceId}",
-        new ReviewNotificationResponse(true, false, true, request.Decision));
+    catch (AcceptedWorkConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
+    catch (ReviewConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
+    catch (CandidateNotFoundException) { return Results.NotFound(); }
+    catch (SourcePreviouslyDeletedException) { return Results.StatusCode(StatusCodes.Status410Gone); }
+    catch (ArgumentException exception) { return Results.BadRequest(new { error = exception.Message }); }
 });
 
 app.MapGet("/internal/workflows/{workflowInstanceId}", async (

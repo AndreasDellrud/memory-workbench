@@ -219,11 +219,17 @@ public sealed class WorkbenchRepository(IDocumentStore store)
             session.Delete(history);
         }
 
+        await AcceptedWorkRepository.LockCaptureAsync(session, cancellationToken);
+        var acceptedReviews = await session.Query<AcceptedReviewRequest>()
+            .Where(request => request.ArchiveId == archiveId).ToListAsync(cancellationToken);
+        foreach (var request in acceptedReviews)
+            session.Store(request with { State = AcceptedWorkState.Obsolete, Reviewer = null, Decision = null });
+
         await session.SaveChangesAsync(cancellationToken);
         return new SourceDeletionResult(SourceDeletionOutcome.Deleted, tombstone);
     }
 
-    private static async Task AcquireSourceLifecycleLockAsync(
+    internal static async Task AcquireSourceLifecycleLockAsync(
         IDocumentSession session,
         string archiveId,
         CancellationToken cancellationToken)
@@ -269,6 +275,8 @@ public sealed class WorkbenchRepository(IDocumentStore store)
     public async Task SetProcessingAsync(string archiveId, CancellationToken cancellationToken)
     {
         await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, archiveId, cancellationToken);
+        await ThrowIfDeletedAsync(session, archiveId, cancellationToken);
         var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken)
             ?? throw new InvalidOperationException($"No import record exists for archive '{archiveId}'.");
 
@@ -288,6 +296,8 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         CancellationToken cancellationToken)
     {
         await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, archiveId, cancellationToken);
+        await ThrowIfDeletedAsync(session, archiveId, cancellationToken);
         var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken)
             ?? throw new InvalidOperationException($"No import record exists for archive '{archiveId}'.");
 
@@ -317,6 +327,8 @@ public sealed class WorkbenchRepository(IDocumentStore store)
     public async Task SetFailedAsync(string archiveId, string failure, CancellationToken cancellationToken)
     {
         await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, archiveId, cancellationToken);
+        await ThrowIfDeletedAsync(session, archiveId, cancellationToken);
         var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken)
             ?? throw new InvalidOperationException($"No import record exists for archive '{archiveId}'.");
 
@@ -340,6 +352,8 @@ public sealed class WorkbenchRepository(IDocumentStore store)
     public async Task SetReviewedAsync(string archiveId, CancellationToken cancellationToken)
     {
         await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, archiveId, cancellationToken);
+        await ThrowIfDeletedAsync(session, archiveId, cancellationToken);
         var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken)
             ?? throw new InvalidOperationException($"No import record exists for archive '{archiveId}'.");
 
@@ -358,7 +372,16 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         string reviewer,
         CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reviewer);
+        reviewer = reviewer.Trim();
         await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, expectedArchiveId, cancellationToken);
+        await ThrowIfDeletedAsync(session, expectedArchiveId, cancellationToken);
+        await AcceptedWorkRepository.LockCaptureAsync(session, cancellationToken);
+        var accepted = await session.LoadAsync<AcceptedReviewRequest>(
+            AcceptedReviewRequest.RequestId(expectedArchiveId, candidateId), cancellationToken);
+        if (accepted is not null && (accepted.Decision != decision || accepted.Reviewer != reviewer.Trim()))
+            throw new AcceptedWorkConflictException(accepted.Id);
         var candidate = await session.LoadAsync<KnowledgeCandidate>(candidateId, cancellationToken)
             ?? throw new CandidateNotFoundException(candidateId);
 
@@ -371,6 +394,16 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         {
             if (candidate.ReviewDecision == decision)
             {
+                if (accepted is not null && accepted.State == AcceptedWorkState.Pending)
+                {
+                    var history = await session.LoadAsync<ReviewHistory>(candidateId + ":review", cancellationToken);
+                    if (history is not null && history.Decision == accepted.Decision && history.Reviewer == accepted.Reviewer
+                        && candidate.ReviewedBy == accepted.Reviewer)
+                    {
+                        session.Store(accepted with { State = AcceptedWorkState.Applied });
+                        await session.SaveChangesAsync(cancellationToken);
+                    }
+                }
                 return candidate;
             }
 
@@ -385,6 +418,7 @@ public sealed class WorkbenchRepository(IDocumentStore store)
             ReviewedBy = reviewer
         };
         session.Store(reviewedCandidate);
+        if (accepted is not null) session.Store(accepted with { State = AcceptedWorkState.Applied });
         session.Store(new ReviewHistory
         {
             Id = $"{candidate.Id}:review",
@@ -424,6 +458,12 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         }
 
         return reviewedCandidate;
+    }
+
+    private static async Task ThrowIfDeletedAsync(IDocumentSession session, string archiveId, CancellationToken cancellationToken)
+    {
+        if (await session.LoadAsync<SourceDeletionRecord>(archiveId, cancellationToken) is not null)
+            throw new SourcePreviouslyDeletedException(archiveId);
     }
 }
 

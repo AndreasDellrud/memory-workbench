@@ -2,8 +2,10 @@
 
 These scripts preserve committed Memory Workbench PostgreSQL data for later
 inspection. They do not establish complete application or workflow recovery,
-start the application, resume work, or configure a deployment. Workflow recovery
-for acknowledged but unapplied work remains open under `mwb-ea7.6.3`.
+start the application, resume work, or configure a deployment. The separate
+[accepted-work recovery facility](accepted-work-recovery.md) reconciles and
+redispatches durably captured requests; it does not establish legacy coverage or
+change this artifact's scope.
 
 ## What the artifact contains
 
@@ -135,5 +137,7 @@ resume workflows from it.
 Treat the restored database as inspection data only. It is not a ready-to-run
 application, a full backup, proof of workflow completion, or a source of
 credentials. Do not overwrite the product database or automatically resume any
-work. Full acknowledged-work recovery requires the separate
-`mwb-ea7.6.3` workstream; this procedure cannot satisfy it.
+work. The separate [accepted-work recovery facility](accepted-work-recovery.md)
+can reconcile captured request intents in an authorized running environment; this
+inspection restore does not invoke it, establish legacy coverage or certify full
+acknowledged-work recovery.

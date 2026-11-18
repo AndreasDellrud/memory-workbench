@@ -154,6 +154,10 @@ app.MapPost("/api/memory/submissions", async (
     {
         return Results.Conflict(new { error = exception.Message });
     }
+    catch (AcceptedWorkConflictException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
+    }
     catch (ArgumentException exception)
     {
         return Results.BadRequest(new { error = exception.Message });
@@ -240,6 +244,10 @@ app.MapPost("/api/memory/{memoryId}/maintenance", async (
         return outcome.MaintenanceQueued
             ? Results.Accepted($"/api/memory/{memory.Id}", outcome)
             : Results.Json(outcome, statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+    catch (AcceptedWorkConflictException exception)
+    {
+        return Results.Conflict(new { error = exception.Message });
     }
     catch (ArgumentException exception)
     {
@@ -620,6 +628,7 @@ app.MapDelete("/api/sources/{archiveId}", async (
 app.MapPost("/api/candidates/review", async (
     ReviewRequest request,
     WorkbenchRepository repository,
+    AcceptedWorkRepository acceptedWork,
     DaprClient daprClient,
     CancellationToken cancellationToken) =>
 {
@@ -650,6 +659,14 @@ app.MapPost("/api/candidates/review", async (
         return Results.Conflict(new { error = "The candidate source has no ingestion workflow record." });
     }
     var isLegacyWorkflow = !ingestion.WorkflowInstanceId.StartsWith("ingest-v2-", StringComparison.Ordinal);
+
+    try
+    {
+        await acceptedWork.AcceptReviewAsync(candidate.ArchiveId, candidate.Id, request.Decision, request.Reviewer, cancellationToken);
+    }
+    catch (AcceptedWorkConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
+    catch (ReviewConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
+    catch (SourcePreviouslyDeletedException) { return Results.StatusCode(StatusCodes.Status410Gone); }
 
     if (candidate.ReviewDecision != ReviewDecision.Pending)
     {

@@ -14,7 +14,8 @@ public sealed record AgentMemorySubmissionOutcome(
 
 public sealed class AgentMemorySubmissionCoordinator(
     AgentMemoryRepository repository,
-    DaprClient daprClient)
+    DaprClient daprClient,
+    AcceptedWorkRepository acceptedWork)
 {
     private const string WorkerAppId = "memory-workbench-worker";
     private const string InitialSubmissionAttemptId = "submission";
@@ -58,6 +59,7 @@ public sealed class AgentMemorySubmissionCoordinator(
         CancellationToken cancellationToken)
     {
         var workflowInstanceId = $"maintain-v2-{memory.Id}-{MemoryMaintenanceAttempt.Key(attemptId)}";
+        await acceptedWork.AcceptMaintenanceAsync(memory.Id, memory.Project, attemptId, maxItems, cancellationToken);
         try
         {
             var scheduled = await daprClient.InvokeMethodAsync<MemoryMaintenanceScheduleRequest, MemoryMaintenanceScheduleResponse>(

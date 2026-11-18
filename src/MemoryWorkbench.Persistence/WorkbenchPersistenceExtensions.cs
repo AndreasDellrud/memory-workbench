@@ -17,12 +17,16 @@ public static class WorkbenchPersistenceExtensions
             options.Schema.For<AgentMemoryRecord>().UseOptimisticConcurrency(true);
             options.Schema.For<MemoryMaintenanceRun>().UseOptimisticConcurrency(true);
             options.Schema.For<MemoryVerificationAssessment>();
+            options.Schema.For<AcceptedReviewRequest>();
+            options.Schema.For<AcceptedMaintenanceRequest>();
+            options.Schema.For<AcceptedWorkGeneration>();
         })
         .UseLightweightSessions()
         .UseNpgsqlDataSource();
 
         services.AddScoped<WorkbenchRepository>();
         services.AddScoped<AgentMemoryRepository>();
+        services.AddScoped<AcceptedWorkRepository>();
         return services;
     }
 }

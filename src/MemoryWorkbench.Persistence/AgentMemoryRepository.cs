@@ -13,6 +13,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
     {
         var memory = AgentMemoryFactory.Create(submission, submittedAtUtc);
         await using var session = store.LightweightSession();
+        await AcceptedWorkRepository.BeginCaptureAsync(session, cancellationToken);
         var existing = await session.LoadAsync<AgentMemoryRecord>(memory.Id, cancellationToken);
         if (existing is not null)
         {
@@ -20,11 +21,12 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             {
                 throw new MemorySubmissionConflictException(submission.SubmissionId);
             }
-
+            // Existing pre-cutover memory is not silently enrolled as accepted runtime work.
             return (existing, false);
         }
 
         session.Insert(memory);
+        await AcceptedWorkRepository.CaptureMaintenanceAsync(session, memory, "submission", 100, cancellationToken);
         session.Insert(History(
             $"{memory.Id}:submitted",
             memory,
@@ -149,6 +151,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         for (var attempt = 1; attempt <= maximumAttempts; attempt++)
         {
             await using var session = store.LightweightSession();
+            await AcceptedWorkRepository.BeginCaptureAsync(session, cancellationToken);
             var existingRun = await session.LoadAsync<MemoryMaintenanceRun>(command.RunId, cancellationToken);
             if (existingRun is not null)
             {
@@ -190,6 +193,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             }
 
             session.Store(completedRun);
+            await AcceptedWorkRepository.CompleteMaintenancePhaseAsync(session, completedRun, cancellationToken);
             try
             {
                 await session.SaveChangesAsync(cancellationToken);

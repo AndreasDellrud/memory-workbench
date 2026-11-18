@@ -116,6 +116,10 @@ see [the local backup and restore guide](docs/backup-restore.md); it does not
 recover Dapr workflow state or resume application work. Its `toolRevision` gate
 identifies the backup-tool checkout and does not establish running application
 or database schema compatibility.
+For bounded reconciliation and redispatch of durably captured review and
+maintenance requests, see [accepted-work recovery](docs/accepted-work-recovery.md).
+Its result distinguishes queued dispatch from applied database effects and leaves
+legacy coverage unestablished.
 
 ## Validate
 
