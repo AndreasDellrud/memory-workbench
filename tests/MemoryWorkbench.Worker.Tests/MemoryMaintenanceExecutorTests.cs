@@ -1,3 +1,6 @@
+using MemoryWorkbench.Telemetry;
+using Microsoft.Extensions.DependencyInjection;
+using System.Diagnostics.Metrics;
 using JasperFx;
 using Marten;
 using MemoryWorkbench.Core;
@@ -8,7 +11,7 @@ using Xunit;
 
 namespace MemoryWorkbench.Worker.Tests;
 
-public sealed class MemoryMaintenanceExecutorTests
+public sealed partial class MemoryMaintenanceExecutorTests
 {
     [WorkerPostgreSqlFact]
     public async Task Completed_run_replay_returns_before_reading_evidence()
@@ -47,11 +50,13 @@ public sealed class MemoryMaintenanceExecutorTests
                 await session.SaveChangesAsync();
             }
 
+            using var metricsServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
             var reader = new CountingEvidenceReader();
             var executor = new MemoryMaintenanceExecutor(
                 new AgentMemoryRepository(store),
                 new MemoryMaintenancePlanner(),
-                reader);
+                reader,
+                new WorkbenchMetrics(metricsServices.GetRequiredService<IMeterFactory>()));
 
             var replay = await executor.RunAsync(
                 run.Id,

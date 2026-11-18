@@ -94,6 +94,12 @@ when needed:
 ./scripts/run-local.sh
 ```
 
+The AppHost enables API and worker metrics to the shared local OTLP/HTTP receiver
+at `http://127.0.0.1:4318/v1/metrics`. Set `Metrics__Enabled=false` to disable
+export or `Metrics__Endpoint` to override the complete metrics URL. See
+[API and worker metrics](docs/metrics.md) for instruments, privacy boundaries and
+validation evidence.
+
 Open the Aspire dashboard URL printed by the AppHost. The API and review UI are
 available at the `api` resource endpoint. Import `fixtures/session-example.json`
 or an explicitly selected Codex rollout export through the UI. Aspire runs

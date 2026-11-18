@@ -1,3 +1,4 @@
+using MemoryWorkbench.Telemetry;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -11,6 +12,7 @@ const string workerAppId = "memory-workbench-worker";
 const long maximumSourceBytes = 16 * 1024 * 1024;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddWorkbenchMetrics(worker: false);
 var companionAccess = new CompanionAccess(builder.Configuration);
 builder.AddNpgsqlDataSource("workbench");
 builder.Services.AddWorkbenchPersistence();
@@ -35,6 +37,7 @@ if (companionAccess.Restricted)
 builder.Services.AddDaprClient();
 
 var app = builder.Build();
+app.UseWorkbenchMetrics();
 if (companionAccess.Restricted)
 {
     app.UseExceptionHandler(errors => errors.Run(context =>

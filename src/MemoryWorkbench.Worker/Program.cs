@@ -1,3 +1,4 @@
+using MemoryWorkbench.Telemetry;
 using System.Net;
 using Aspire.Npgsql;
 using Grpc.Core;
@@ -9,6 +10,7 @@ using MemoryWorkbench.Worker;
 const string appId = "memory-workbench-worker";
 
 var builder = WebApplication.CreateBuilder(args);
+builder.AddWorkbenchMetrics(worker: true);
 builder.AddNpgsqlDataSource("workbench");
 builder.Services.AddWorkbenchPersistence();
 builder.Services.AddSingleton<SourceParserDispatcher>();
@@ -33,6 +35,7 @@ builder.Services.AddDaprWorkflow(options =>
 });
 
 var app = builder.Build();
+app.UseWorkbenchMetrics();
 app.MapGet("/health", () => Results.Ok(new { status = "ready", appId }));
 
 app.MapPost("/internal/memory/{memoryId}/schedule", async (
