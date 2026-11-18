@@ -63,6 +63,69 @@ ephemeral credential, publisher state and launcher were removed and independentl
 checked absent. The trial URL is retired; sanitized receipts retain the request
 baseline and final delta.
 
+## Conversation trial — partial outcome, 2026-11-18
+
+The next disposable trial used Memory Workbench `eb50920` and a pinned
+conversation consumer. Its publisher snapshot was frozen before concurrent
+consumer builds, and the private launcher remained disabled until the final
+consumer binary hashes were agreed. One reviewed observation was seeded with
+its original uncertainty and `AgentObservation` / `Unverified` status.
+
+Producer metadata recorded two post-readiness context GETs, both HTTP 200, with
+no operator requests during the conversation window. AgentOS reported that the
+first fresh turn answered and the foreground correction was acknowledged. The
+second fresh turn was submitted but rejected a late `account/updated` event,
+released no answer, and the CLI exited 1. Both authorized turns were consumed;
+no retry was performed.
+
+The two successful retrievals do not establish two successful answers or prove
+that the second turn interpreted the correction. The consumer outcome remains
+partial. Producer evidence belongs to `mwb-ea7.12.7`; consumer results and
+follow-up belong to AgentOS `agentos-7up.4.8` (Agent Mail 838, 841 and 842).
+The read-only database check found one original memory, unchanged text and
+uncertainty, and only its submission, Curator and Verifier history events. No
+correction was persisted to Memory Workbench (Agent Mail 843 and 844).
+After the consumer stopped, all producer processes, containers, anonymous volumes,
+credentials, publisher state and the launcher were removed and independently
+checked absent. Only sanitized evidence and artifact manifests were retained;
+the listener and credential reference are retired.
+
+## Conversation rerun — 2026-11-18
+
+Andreas separately approved one fresh two-turn rerun after the AgentOS startup
+fix. Memory Workbench `eb50920` supplied a new isolated producer and the same
+reviewed observation under a fresh project scope. The updated publisher and four
+consumer assemblies were hash-pinned, and the no-argument launcher checked those
+consumer hashes before execution. AgentOS owned both turns and the foreground
+correction; Memory Workbench did not invoke the consumer or model.
+
+AgentOS reported both live turns passed and the consumer exited 0 with no retry.
+The first answer cited the exact memory and prior exclusion. The second applied
+the scoped, owner-reported attribution to the later run while preserving the
+original exclusion and uncertainty. This consumer assessment belongs to AgentOS
+`agentos-7up.4.8` (Agent Mail 861); producer acceptance belongs to
+`mwb-ea7.12.8`. The earlier partial trial remains a separate result.
+AgentOS recorded the consumer evidence in `e386b57`,
+`docs/validation.md#live-foreground-conversation-rerun`, against code `e0f1844`.
+Owner-rated interaction quality remains open.
+
+Producer metadata independently recorded two post-baseline context GETs, both
+HTTP 200, at 14:16:37.859Z and 14:17:09.468Z, with no operator requests in that
+window. These transport receipts do not capture exact prompt bytes or independently
+prove model reliance; the completed answers are separately documented consumer
+evidence.
+
+The read-only database check found only the original memory and submission, with
+unchanged text, uncertainty, provenance and `AgentObservation` / `Unverified`
+status. Its history contained only submission, Curator and Verifier events; no
+correction was persisted. After the explicit consumer stop, all owned processes,
+containers, anonymous volumes, credentials, raw logs, executable snapshots,
+publisher state and launcher were removed. Root independently verified the nine
+sanitized receipt hashes and absence of owned processes, containers, volumes and
+listeners (Agent Mail 865, 866 and 868). The operator's before/after comparison
+found the 18 pre-existing containers unchanged. The trial URL and launcher are
+retired; AgentOS's project, conversation state and credentials were left untouched.
+
 ## Enrollment and startup
 
 Restricted mode is enabled by a present `CompanionAccess` configuration section
