@@ -79,9 +79,9 @@ supports reported outcomes, evidence-linked corrections, verification evidence,
 conversation classification, maintenance retry, history and run inspection.
 
 For a restricted local companion integration, see the
-[companion API contract](docs/companion-api.md). It documents the two-route
-grant scope and deployment limitations; restricted deployment and live joint
-consumer acceptance have not been established.
+[companion API contract](docs/companion-api.md). It documents REST grant scope, opted-in read-only MCP, and deployment
+limitations. Documented disposable joint consumer trials established bounded
+acceptance; protected deployment remains unproven.
 
 ## Run locally
 
@@ -141,3 +141,5 @@ See [docs/experiment.md](docs/experiment.md) for the stack compatibility record,
 acceptance evidence, and limitations.
 
 For ordinary Codex, see [scoped read-only MCP setup](docs/codex-companion.md). Existing restricted grants require explicit per-grant opt-in; configuration examples do not modify global Codex settings.
+
+For a separate persistent synthetic workstation endpoint, see the [workstation service profile](docs/workstation-profile.md). Installation and lifecycle require explicit operator action.
