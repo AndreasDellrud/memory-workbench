@@ -93,12 +93,15 @@ install_profile() {
   port_free 5117
   port_free 5517
   [[ -z "$(git -C "$repository" status --porcelain)" ]] || die 'Commit and validate the project-owned changes before installation.'
-  local revision dotnet_path dotnet_root release password token digest
+  local revision dotnet_path dotnet_root selected_sdk release password token digest
   revision="$(git -C "$repository" rev-parse HEAD)"
   dotnet_path="$(readlink -f "$(command -v dotnet)")"
   dotnet_root="$(dirname "$dotnet_path")"
   [[ "$dotnet_path" =~ ^/[a-zA-Z0-9_./-]+$ ]] || die 'Unsupported dotnet executable path.'
-  [[ "$(cd "$repository" && "$dotnet_path" --version)" == 10.0.401 ]] || die 'Installation requires the pinned .NET SDK 10.0.401.'
+  # Let global.json own SDK selection, including its patch roll-forward policy.
+  if ! selected_sdk="$(cd "$repository" && "$dotnet_path" --version)"; then
+    die 'No installed SDK satisfies the repository global.json policy.'
+  fi
 
   mkdir -p "$(dirname "$profile")"
   mkdir "$profile"
@@ -109,6 +112,7 @@ install_profile() {
   (cd "$repository" && "$dotnet_path" publish src/MemoryWorkbench.Api/MemoryWorkbench.Api.csproj --configuration Release --self-contained false --output "$release")
   [[ "$(git -C "$repository" rev-parse HEAD)" == "$revision" && -z "$(git -C "$repository" status --porcelain)" ]] || die 'Source changed during publication; partial installation retained.'
   printf '%s\n' "$revision" > "$profile/revision"
+  printf '%s\n' "$selected_sdk" > "$profile/sdk-version"
   password="$(openssl rand -hex 32)"
   token="$(openssl rand -hex 32)"
   digest="$(printf '%s' "$token" | sha256sum)"
@@ -145,7 +149,7 @@ CONFIG
   if command -v systemd-analyze >/dev/null; then systemd-analyze --user verify "$unit_file"; fi
   systemctl --user daemon-reload
   trap - ERR
-  printf 'Installed stopped synthetic profile at %s\nRevision: %s\nCredential file reference: %s/token\nRun start explicitly to enable the user unit.\n' "$profile" "$revision" "$profile"
+  printf 'Installed stopped synthetic profile at %s\nRevision: %s\nResolved SDK: %s\nCredential file reference: %s/token\nRun start explicitly to enable the user unit.\n' "$profile" "$revision" "$selected_sdk" "$profile"
 }
 
 main() {
@@ -168,7 +172,7 @@ main() {
       verify_profile
       require_docker
       verify_database
-      printf 'Revision: %s\nUnit enabled: ' "$(cat "$profile/revision")"
+      printf 'Revision: %s\nResolved SDK: %s\nUnit enabled: ' "$(cat "$profile/revision")" "$(cat "$profile/sdk-version")"
       systemctl --user is-enabled "$unit" || true
       printf 'Unit state: '
       systemctl --user is-active "$unit" || true
