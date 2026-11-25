@@ -6,6 +6,51 @@ sessions, reuse the product database, run maintenance workflows or establish
 protected-deployment acceptance. AgentOS owns shared Codex registration; Workbench
 owns its API build, service and database lifecycle.
 
+## Installed workstation evidence — 2026-11-25
+
+GoldenOriole installed revision `39558bade2ba7b60b834d782491a21821739b71f`
+using the repository's SDK policy, which resolved to `10.0.404`. The API feature
+was accepted in `e6d52b1`: 173 automated tests passed, with three unrelated backup
+harness opt-ins skipped. Independent source review found no remaining material
+issue; the reviewer did not rerun the tests or operate the service.
+
+At 21:25–21:26 UTC, a network MCP client initialized, listed only
+`get_project_context`, and read the exact synthetic project below. The empty
+profile returned an explicit abstention. Missing and incorrect credentials
+returned HTTP 401; another project and direct invocation of the submission tool
+were denied. The same read passed from `/tmp` after stopping and restarting both
+the API and its dedicated database. This is actual Kestrel transport evidence,
+separate from the official C# client's isolated API tests.
+
+Reinstalling refused the existing profile without changing its credential,
+configuration or release. A command-local unavailable Docker socket caused stop
+to disable the API and report a nonzero partial database-shutdown failure; the
+real Docker daemon remained running. Temporarily moving the token file did not
+prevent stop, and the same private file was restored immediately. All 20
+pre-existing containers retained their status, start timestamp and mounts.
+
+The user unit was left active and enabled with both listeners bound to loopback.
+Fresh PostgreSQL initialization required two automatic five-second service
+retries before readiness; subsequent start succeeded. Actual reboot/login-cycle
+acceptance, private-source enrollment and a live Codex model conversation remain
+unproven. The initial profile contains no knowledge and runs no maintenance.
+
+AgentOS received READY in Agent Mail 985 (thread 932). OrangeElk independently
+reported consumer acceptance in Mail 987: two fresh Codex 0.172.0 processes in
+different unrelated temporary directories, without per-launch credential
+injection, each discovered only the reader, received the enrolled synthetic
+scope's structured abstention, and were denied another scope without structured
+context. A local HTTP-header helper reads the existing private token file on
+demand. AgentOS owns that shared registration and separately verified its
+dedicated profile excludes the companion servers. These are fresh-client protocol
+checks, not model turns or private-project acceptance. Shared registration can be
+removed independently with `codex mcp remove memory_workbench`; the service
+rollback remains the stop command below.
+
+Durable acceptance and continuation belong to Beads `mwb-ea7.12.9` and
+`mwb-ea7.12.10`. Sanitized local receipts were retained under
+`/tmp/mwb-workstation-acceptance/`; that temporary directory is not a backup.
+
 ## Fixed contract
 
 | Setting | Value |
