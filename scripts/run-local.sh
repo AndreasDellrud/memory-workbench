@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root_dir"
 disposable=false
 if [[ "${1:-}" == "--disposable" && $# == 1 ]]; then
   disposable=true
@@ -22,7 +23,7 @@ else
   "$root_dir/scripts/setup-local.sh"
 fi
 if command -v mise >/dev/null 2>&1; then
-  dotnet_root="$(mise exec dotnet@10.0.401 -- printenv DOTNET_ROOT)"
+  dotnet_root="$(mise exec dotnet@11.0.100 -- printenv DOTNET_ROOT)"
 else
   dotnet_root="$(dirname "$(readlink -f "$(command -v dotnet)")")"
 fi
@@ -47,4 +48,4 @@ fi
 fi
 "$dotnet_root/dotnet" build "$root_dir/MemoryWorkbench.slnx"
 exec env "Parameters__postgres-password=$postgres_password" \
-  "$dotnet_root/dotnet" "$root_dir/src/MemoryWorkbench.AppHost/bin/Debug/net10.0/MemoryWorkbench.AppHost.dll"
+  "$dotnet_root/dotnet" "$root_dir/src/MemoryWorkbench.AppHost/bin/Debug/net11.0/MemoryWorkbench.AppHost.dll"

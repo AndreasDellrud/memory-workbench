@@ -25,8 +25,8 @@ recorded under `Codex rollout adapter (mwb-ea7.4 implementation handoff)` below.
 - Marten 9.59.0 persists the source archive, ingestion state, candidates and
   review history in PostgreSQL.
 - Dapr's local Redis component created by `dapr init` persists workflow state.
-- .NET SDK 10.0.401 is pinned in `global.json`; `scripts/run-local.sh` builds the
-  solution and starts the AppHost with the selected SDK.
+- The first milestone pinned .NET SDK 10.0.401. The [current requirements](../README.md#run-locally)
+  document the SDK used by `scripts/run-local.sh` to build the solution and launch the AppHost.
 
 The Aspire Dapr integration compiles and runs with these pins. Two local
 environment issues were resolved rather than dropping the experiment stack:

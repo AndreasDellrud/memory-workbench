@@ -15,7 +15,7 @@ if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then
 fi
 
 if command -v mise >/dev/null 2>&1; then
-  dotnet_root="$(mise exec dotnet@10.0.401 -- printenv DOTNET_ROOT)"
+  dotnet_root="$(mise exec dotnet@11.0.100 -- printenv DOTNET_ROOT)"
 else
   dotnet_executable="$(readlink -f "$(command -v dotnet)")"
   dotnet_root="$(dirname "$dotnet_executable")"

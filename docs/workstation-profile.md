@@ -77,18 +77,17 @@ validated separately in the API protocol tests; installation creates no seed too
 ## Prerequisites and installation
 
 The owning desktop user needs Docker access, an installed .NET SDK satisfying `global.json`,
-a .NET 10 runtime, a user systemd manager, Git, OpenSSL and standard core utilities.
+a .NET 11 runtime for a new release, a user systemd manager, Git, OpenSSL and standard core utilities.
 Docker must already be managed by the operator. No packages, system services,
 login lingering, provider settings or shared Codex configuration are changed here.
 Both fixed ports and all profile resource names must be unused. Installation resolves
 the SDK and publishes from the repository directory even when invoked elsewhere.
-`global.json` currently requests 10.0.401 with `rollForward=latestPatch`; an installed
-compatible patch such as 10.0.404 is valid. The installer does not duplicate that
-policy as an exact-version check or install/change SDKs or runtimes. It records the
-actual resolved version in the private profile's non-secret `sdk-version` receipt,
-the installation summary and status output.
-Later start/status/stop operations require the installed runtime, not SDK tooling
-or a `dotnet` command on the shell PATH.
+`global.json` requests 11.0.100 with `rollForward=latestPatch`, which also accepts
+newer patch releases in the same feature band. The installer records the actual
+resolved version in the private profile's non-secret `sdk-version` receipt, the
+installation summary and status output. Install the SDK and runtimes separately.
+Later start/status/stop operations use the runtime required by the installed
+release through the host recorded in its unit.
 
 Commit and validate the project-owned changes first. From this checkout:
 
@@ -96,12 +95,10 @@ Commit and validate the project-owned changes first. From this checkout:
 ./scripts/workstation-profile.sh install
 ```
 
-An existing mise-managed environment can also invoke this command. A requested
-`mise exec dotnet@10.0.401` environment may still resolve SDK 10.0.404 through the
-shared host and `global.json`; the requested tool version is not proof of the SDK
-actually used. On this workstation the repository SDK resolution was observed as
-10.0.404 during the preflight repair. Earlier test commands that requested the mise
-10.0.401 environment did not independently establish actual SDK 10.0.401 selection.
+A mise-managed SDK can also run the installer with
+`mise exec dotnet@11.0.100 -- ./scripts/workstation-profile.sh install`.
+The shared host selects the SDK using the repository's `global.json`. Check
+`dotnet --version` from the checkout to see the resolved version.
 
 Installation refuses an existing profile, unit, container, volume, occupied port
 or dirty checkout. It does not overwrite, rotate or delete existing state. It

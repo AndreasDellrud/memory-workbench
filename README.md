@@ -85,10 +85,10 @@ acceptance; protected deployment remains unproven.
 
 ## Run locally
 
-Requirements: Docker, OpenSSL, `mise`, and the pinned .NET SDK 10.0.401. The
-machine's system `dotnet` currently has no SDK, so use the repository script,
-which selects the installed SDK and starts the pinned local Dapr CLI/runtime
-when needed:
+Requirements: Docker, OpenSSL, and a .NET 11 SDK satisfying `global.json`
+(11.0.100 with same-feature-band patch roll-forward). The repository script uses
+the mise-managed SDK when `mise` is installed and starts the pinned local
+Dapr CLI/runtime when needed:
 
 ```bash
 ./scripts/run-local.sh
@@ -130,7 +130,7 @@ legacy coverage unestablished.
 ## Validate
 
 ```bash
-mise exec dotnet@10.0.401 -- dotnet test MemoryWorkbench.slnx
+mise exec dotnet@11.0.100 -- dotnet test MemoryWorkbench.slnx
 ```
 
 The PostgreSQL recovery tests run when `MEMORY_WORKBENCH_TEST_DATABASE` names a

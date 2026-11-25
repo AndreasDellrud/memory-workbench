@@ -33,5 +33,5 @@ done
 [[ $ready == true ]] || { printf 'Synthetic test server did not become ready.\n' >&2; exit 1; }
 export MEMORY_WORKBENCH_BACKUP_TEST_PORT="$PGPORT"
 cd "$root_dir"
-mise exec dotnet@10.0.401 -- dotnet test tests/MemoryWorkbench.Persistence.Tests/MemoryWorkbench.Persistence.Tests.csproj \
+mise exec dotnet@11.0.100 -- dotnet test tests/MemoryWorkbench.Persistence.Tests/MemoryWorkbench.Persistence.Tests.csproj \
   --filter FullyQualifiedName~BackupRestoreTests --verbosity minimal

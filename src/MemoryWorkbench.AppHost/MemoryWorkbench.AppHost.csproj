@@ -1,7 +1,7 @@
 ﻿<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <AspireUseCliBundle>true</AspireUseCliBundle>
     <IsAspireHost>true</IsAspireHost>
     <UserSecretsId>4adaee62-853e-487c-b843-cfa6f82e9e66</UserSecretsId>
