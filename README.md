@@ -139,3 +139,5 @@ using product data.
 
 See [docs/experiment.md](docs/experiment.md) for the stack compatibility record,
 acceptance evidence, and limitations.
+
+For ordinary Codex, see [scoped read-only MCP setup](docs/codex-companion.md). Existing restricted grants require explicit per-grant opt-in; configuration examples do not modify global Codex settings.

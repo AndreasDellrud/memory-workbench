@@ -6,7 +6,7 @@ using MemoryWorkbench.Persistence;
 
 namespace MemoryWorkbench.Api;
 
-public sealed record CompanionGrant(string Caller, string Project, string[] SourceIds, byte[] TokenDigest)
+public sealed record CompanionGrant(string Caller, string Project, string[] SourceIds, byte[] TokenDigest, bool ReadOnlyMcp = false)
 {
     public bool Allows(AgentMemoryRecord memory) =>
         memory.Project == Project && SourceIds.Contains(memory.Evidence.SourceId, StringComparer.Ordinal);
@@ -101,9 +101,17 @@ public sealed class CompanionAccess
             return;
         }
 
-        // Closed route allowlist precedes static files, MCP, diagnostics and admin handlers.
+        var mcpRequest = context.Request.Path == "/mcp" && HttpMethods.IsPost(context.Request.Method);
+        if (mcpRequest && !grant.ReadOnlyMcp)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        // Closed route allowlist precedes static files, diagnostics and admin handlers.
         if (!(context.Request.Path == "/api/context" && HttpMethods.IsGet(context.Request.Method))
-            && !(context.Request.Path == "/api/memory/submissions" && HttpMethods.IsPost(context.Request.Method)))
+            && !(context.Request.Path == "/api/memory/submissions" && HttpMethods.IsPost(context.Request.Method))
+            && !mcpRequest)
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -111,7 +119,7 @@ public sealed class CompanionAccess
 
         if (context.Request.Path == "/api/context"
             && (context.Request.Query.Count != 1 || context.Request.Query["project"].Count != 1)
-            || context.Request.Path == "/api/memory/submissions" && context.Request.Query.Count != 0)
+            || (context.Request.Path == "/api/memory/submissions" || mcpRequest) && context.Request.Query.Count != 0)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
@@ -219,7 +227,12 @@ public sealed class CompanionAccess
             throw new InvalidOperationException("Each companion grant requires an exact caller, project, source IDs and SHA-256 credential digest.");
         }
 
-        return new CompanionGrant(caller!, project!, sources, Convert.FromHexString(hash));
+        var optIn = section["ReadOnlyMcp"];
+        var readOnlyMcp = false;
+        if (section.GetSection("ReadOnlyMcp").GetChildren().Any()
+            || optIn is not null && !bool.TryParse(optIn, out readOnlyMcp))
+            throw new InvalidOperationException("Companion grant ReadOnlyMcp must be true or false when present.");
+        return new CompanionGrant(caller!, project!, sources, Convert.FromHexString(hash), readOnlyMcp);
     }
 
     private static bool ExactValue(string? value) => !string.IsNullOrWhiteSpace(value) && value == value.Trim();

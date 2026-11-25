@@ -7,9 +7,7 @@ namespace MemoryWorkbench.Api;
 
 [McpServerToolType]
 public sealed class ProjectContextTools(
-    WorkbenchRepository repository,
-    AgentMemoryRepository memoryRepository,
-    ProjectContextComposer composer,
+    ProjectContextReader reader,
     AgentMemorySubmissionCoordinator submissionCoordinator)
 {
     [McpServerTool(Name = "get_project_context", UseStructuredContent = true)]
@@ -19,16 +17,8 @@ public sealed class ProjectContextTools(
         string project,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(project) || project.Length > 4096)
-        {
-            throw new ArgumentException("An exact source-reported project scope is required.", nameof(project));
-        }
-
-        var scope = project.Trim();
-        var candidatesTask = repository.GetCandidatesForProjectAsync(scope, cancellationToken);
-        var memoriesTask = memoryRepository.GetForProjectAsync(scope, cancellationToken);
-        await Task.WhenAll(candidatesTask, memoriesTask);
-        return composer.Compose(scope, await candidatesTask, await memoriesTask);
+        var result = await reader.ReadAsync(project, null, cancellationToken);
+        return result.Context ?? throw new ArgumentException("An exact source-reported project scope is required.", nameof(project));
     }
 
     [McpServerTool(Name = "submit_memory_observation", UseStructuredContent = true)]

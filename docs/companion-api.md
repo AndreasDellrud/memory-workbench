@@ -262,8 +262,24 @@ records or provenance text. The integrator accepts this only for the
 experimental synthetic slice; it is not suitable for protected private
 deployment, and the API does not promise uniform nondisclosure of metadata.
 
-Restricted mode has a closed route allowlist: only the two endpoints above and
-loopback `GET /health` pass the middleware. MCP, admin, UI/static-file, import,
+Restricted mode has a closed route allowlist. By default, only the two REST
+endpoints above and loopback `GET /health` pass the middleware. A grant can
+explicitly enable the read-only MCP opt-in below. Admin, UI/static-file, import,
 diagnostic, and other API routes are unavailable in restricted mode, even when
 a valid companion bearer is supplied. Agent-memory deletion is not implemented;
 source-archive deletion is a separate feature and does not delete agent memory.
+
+## Opt-in read-only MCP
+
+An existing restricted grant can set `ReadOnlyMcp=true` to expose only
+`get_project_context` at `POST /mcp`. Omission or boolean `false` keeps MCP closed;
+malformed values fail startup. This changes MCP exposure only: existing REST
+submission permissions remain unchanged. Standalone MCP retains its existing tools.
+
+MCP and REST share project/source/reference/count/canonical-byte enforcement. MCP
+also budgets its duplicated text/structured JSON-RPC representation and stateless
+SSE framing, so it can reject a context that fits REST. Tool denial uses
+`isError=true` with a fixed status category and no structured context; it never
+returns successful abstention for denied or oversized data. See
+[ordinary Codex setup and exact bounds](codex-companion.md). Protocol tests do not
+claim a new live Codex model acceptance run.

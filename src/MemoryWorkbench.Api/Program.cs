@@ -20,9 +20,15 @@ builder.Services.AddSingleton<SourceParserDispatcher>();
 builder.Services.AddSingleton<HandoffComposer>();
 builder.Services.AddSingleton<ProjectContextComposer>();
 builder.Services.AddScoped<AgentMemorySubmissionCoordinator>();
-builder.Services.AddMcpServer()
-    .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
-    .WithTools<ProjectContextTools>();
+builder.Services.AddScoped<ProjectContextReader>();
+builder.Services.AddSingleton(companionAccess);
+builder.Services.AddHttpContextAccessor();
+var mcp = builder.Services.AddMcpServer()
+    .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless);
+if (companionAccess.Restricted)
+    mcp.WithTools<CompanionContextTools>();
+else
+    mcp.WithTools<ProjectContextTools>();
 builder.Services.AddAntiforgery();
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
@@ -82,45 +88,16 @@ app.MapGet("/api/dashboard", async (
 app.MapGet("/api/context", async (
     string? project,
     HttpContext httpContext,
-    WorkbenchRepository repository,
-    AgentMemoryRepository memoryRepository,
-    ProjectContextComposer composer,
-    Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> jsonOptions,
+    ProjectContextReader reader,
     CancellationToken cancellationToken) =>
 {
-    if (string.IsNullOrWhiteSpace(project) || project.Length > 4096)
+    var result = await reader.ReadAsync(project, CompanionAccess.Grant(httpContext), cancellationToken);
+    return result.StatusCode switch
     {
-        return Results.BadRequest(new { error = "An exact source-reported project scope is required." });
-    }
-
-    var grant = CompanionAccess.Grant(httpContext);
-    if (grant is not null && project != grant.Project)
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
-
-    var scope = project.Trim();
-    int? limit = grant is null ? null : CompanionAccess.MaximumContextRecords + 1;
-    var candidatesTask = repository.GetCandidatesForProjectAsync(scope, cancellationToken, limit);
-    var memoriesTask = memoryRepository.GetForProjectAsync(scope, cancellationToken, limit);
-    await Task.WhenAll(candidatesTask, memoriesTask);
-    if (grant is not null && (await candidatesTask).Count + (await memoriesTask).Count > CompanionAccess.MaximumContextRecords)
-    {
-        return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
-    }
-    if (grant is not null && !CompanionAccess.AllowsContext(grant, await candidatesTask, await memoriesTask))
-    {
-        return Results.StatusCode(StatusCodes.Status403Forbidden);
-    }
-    var context = composer.Compose(scope, await candidatesTask, await memoriesTask);
-    if (grant is not null)
-    {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(context, jsonOptions.Value.SerializerOptions);
-        return bytes.Length > CompanionAccess.MaximumContextBytes
-            ? Results.StatusCode(StatusCodes.Status413PayloadTooLarge)
-            : Results.Bytes(bytes, "application/json");
-    }
-    return Results.Ok(context);
+        StatusCodes.Status200OK => Results.Bytes(result.Json!, "application/json"),
+        StatusCodes.Status400BadRequest => Results.BadRequest(new { error = "An exact source-reported project scope is required." }),
+        _ => Results.StatusCode(result.StatusCode)
+    };
 });
 
 app.MapPost("/api/memory/submissions", async (
