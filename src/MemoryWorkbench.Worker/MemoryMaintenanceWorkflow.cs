@@ -139,6 +139,7 @@ public sealed class MemoryMaintenanceExecutor(
         var outcome = MaintenanceOutcome.Failed;
         try
         {
+            var scope = MemoryScope.Parse(project);
             var completedRun = await repository.GetMaintenanceRunAsync(runId, cancellationToken);
             if (completedRun is not null)
             {
@@ -150,8 +151,8 @@ public sealed class MemoryMaintenanceExecutor(
             IReadOnlyList<TrustedVerificationExamination> examinations = [];
             if (role == MaintenanceRole.Verifier)
             {
-                var records = await repository.GetForProjectAsync(project, cancellationToken);
-                var assessments = await repository.GetVerificationAssessmentsForProjectAsync(project, cancellationToken);
+                var records = await repository.GetForProjectAsync(scope.Key, cancellationToken);
+                var assessments = await repository.GetVerificationAssessmentsForProjectAsync(scope.Key, cancellationToken);
                 var byId = records.ToDictionary(record => record.Id, StringComparer.Ordinal);
                 var reports = records
                     .Where(record => record.Kind == AgentMemoryKind.VerificationEvidence)
@@ -206,7 +207,7 @@ public sealed class MemoryMaintenanceExecutor(
             var run = await repository.RunMaintenanceAsync(
                 new MemoryMaintenanceCommand(
                     runId,
-                    project,
+                    scope.Key,
                     role,
                     maxItems,
                     startedAtUtc,

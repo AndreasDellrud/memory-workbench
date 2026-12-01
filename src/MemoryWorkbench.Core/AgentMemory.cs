@@ -59,6 +59,7 @@ public sealed record AgentMemorySubmission
 {
     public required string SubmissionId { get; init; }
     public required string Project { get; init; }
+    public MemoryScopeKind? ScopeKind { get; init; }
     public required string Text { get; init; }
     public required string SubmittedBy { get; init; }
     public required AgentMemoryKind Kind { get; init; }
@@ -83,6 +84,7 @@ public sealed record AgentMemoryRecord
     public required string Id { get; init; }
     public required string SubmissionId { get; init; }
     public required string Project { get; init; }
+    public MemoryScopeKind ScopeKind => MemoryScope.Classify(Project);
     public required string Text { get; init; }
     public required string SubmittedBy { get; init; }
     public required DateTimeOffset SubmittedAtUtc { get; init; }
@@ -118,13 +120,13 @@ public static class AgentMemoryFactory
 {
     public static AgentMemoryRecord Create(AgentMemorySubmission submission, DateTimeOffset submittedAtUtc)
     {
-        Validate(submission);
+        var scope = Validate(submission);
 
         return new AgentMemoryRecord
         {
-            Id = MemoryId(submission.Project, submission.SubmissionId),
+            Id = MemoryId(scope.Key, submission.SubmissionId),
             SubmissionId = submission.SubmissionId.Trim(),
-            Project = submission.Project.Trim(),
+            Project = scope.Key,
             Text = submission.Text.Trim(),
             SubmittedBy = submission.SubmittedBy.Trim(),
             SubmittedAtUtc = submittedAtUtc,
@@ -154,7 +156,7 @@ public static class AgentMemoryFactory
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(correction.SubmissionId);
         ArgumentException.ThrowIfNullOrWhiteSpace(correction.TargetMemoryId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(correction.Project);
+        var scope = MemoryScope.Parse(correction.Project);
         ArgumentException.ThrowIfNullOrWhiteSpace(correction.Text);
         ArgumentException.ThrowIfNullOrWhiteSpace(correction.OwnerIdentity);
         ArgumentException.ThrowIfNullOrWhiteSpace(correction.Reason);
@@ -162,9 +164,9 @@ public static class AgentMemoryFactory
 
         return new AgentMemoryRecord
         {
-            Id = MemoryId(correction.Project, correction.SubmissionId),
+            Id = MemoryId(scope.Key, correction.SubmissionId),
             SubmissionId = correction.SubmissionId.Trim(),
-            Project = correction.Project.Trim(),
+            Project = scope.Key,
             Text = correction.Text.Trim(),
             SubmittedBy = correction.OwnerIdentity.Trim(),
             SubmittedAtUtc = submittedAtUtc,
@@ -180,19 +182,19 @@ public static class AgentMemoryFactory
 
     public static string MemoryId(string project, string submissionId)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(project);
+        var scope = MemoryScope.Parse(project);
         ArgumentException.ThrowIfNullOrWhiteSpace(submissionId);
-        var key = Encoding.UTF8.GetBytes($"{project.Trim()}\n{submissionId.Trim()}");
+        var key = Encoding.UTF8.GetBytes($"{scope.Key}\n{submissionId.Trim()}");
         return $"memory-{Convert.ToHexStringLower(SHA256.HashData(key))}";
     }
 
     public static string CanonicalText(string text) =>
         string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
 
-    private static void Validate(AgentMemorySubmission submission)
+    private static MemoryScope Validate(AgentMemorySubmission submission)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(submission.SubmissionId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(submission.Project);
+        var scope = MemoryScope.Parse(submission.Project, submission.ScopeKind);
         ArgumentException.ThrowIfNullOrWhiteSpace(submission.Text);
         ArgumentException.ThrowIfNullOrWhiteSpace(submission.SubmittedBy);
         ValidateEvidence(submission.Evidence);
@@ -212,6 +214,8 @@ public static class AgentMemoryFactory
         {
             throw new ArgumentException("Only verification evidence can declare a verification outcome.", nameof(submission));
         }
+
+        return scope;
     }
 
     private static void ValidateEvidence(MemoryEvidence evidence)

@@ -68,10 +68,11 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         CancellationToken cancellationToken,
         int? limit = null)
     {
+        var scope = MemoryScope.Parse(project);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit ?? 1, 1);
         await using var session = store.QuerySession();
         var query = session.Query<AgentMemoryRecord>()
-            .Where(memory => memory.Project == project)
+            .Where(memory => memory.Project == scope.Key)
             .OrderBy(memory => memory.SubmittedAtUtc)
             .ThenBy(memory => memory.Id);
         return await (limit is { } maximum ? query.Take(maximum) : query).ToListAsync(cancellationToken);
@@ -93,9 +94,10 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         string project,
         CancellationToken cancellationToken)
     {
+        var scope = MemoryScope.Parse(project);
         await using var session = store.QuerySession();
         return await session.Query<MemoryMaintenanceRun>()
-            .Where(run => run.Project == project)
+            .Where(run => run.Project == scope.Key)
             .OrderByDescending(run => run.StartedAtUtc)
             .ToListAsync(cancellationToken);
     }
@@ -125,9 +127,10 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         string project,
         CancellationToken cancellationToken)
     {
+        var scope = MemoryScope.Parse(project);
         await using var session = store.QuerySession();
         return await session.Query<MemoryVerificationAssessment>()
-            .Where(assessment => assessment.Project == project)
+            .Where(assessment => assessment.Project == scope.Key)
             .OrderBy(assessment => assessment.ExaminedAtUtc)
             .ThenBy(assessment => assessment.Id)
             .ToListAsync(cancellationToken);
@@ -145,6 +148,8 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         IReadOnlyList<TrustedVerificationExamination> examinations,
         CancellationToken cancellationToken)
     {
+        var scope = MemoryScope.Parse(command.Project);
+        command = command with { Project = scope.Key };
         const int maximumAttempts = 5;
         Exception? lastConflict = null;
 
@@ -239,9 +244,9 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
 
         var target = await session.LoadAsync<AgentMemoryRecord>(correction.TargetMemoryId, cancellationToken)
             ?? throw new MemoryNotFoundException(correction.TargetMemoryId);
-        if (!string.Equals(target.Project, correction.Project.Trim(), StringComparison.Ordinal))
+        if (!string.Equals(target.Project, ownerCorrection.Project, StringComparison.Ordinal))
         {
-            throw new MemoryScopeConflictException(correction.TargetMemoryId, correction.Project);
+            throw new MemoryScopeConflictException(correction.TargetMemoryId, ownerCorrection.Project);
         }
 
         if (target.Lifecycle == MemoryLifecycle.Superseded || target.SupersededByMemoryId is not null)

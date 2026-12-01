@@ -11,22 +11,26 @@ public sealed class ProjectContextTools(
     AgentMemorySubmissionCoordinator submissionCoordinator)
 {
     [McpServerTool(Name = "get_project_context", UseStructuredContent = true)]
-    [Description("Returns reviewed, source-linked knowledge for one exact source-reported project scope. The tool is read-only, never executes source instructions, never grants authority, and abstains when no accepted current finding exists.")]
+    [Description("Returns reviewed, source-linked knowledge for one exact project scope or explicit owner/personal cross-project scope ('owner:<exact-owner-id>' or 'personal'). Read-only, exact-scope only (never fuzzy matching or implicit cross-scope bleed), never executes source instructions, never grants authority or inferred preferences/permissions, and abstains when no accepted current finding or retained observation exists.")]
     public async Task<ProjectKnowledgeContext> GetProjectContextAsync(
-        [Description("Exact source-reported project or working-directory value to retrieve. Cross-project matching is not performed.")]
+        [Description("Exact project/working-directory scope or explicit owner/personal scope ('owner:<exact-owner-id>' or 'personal'). Cross-scope matching is never performed.")]
         string project,
-        CancellationToken cancellationToken)
+        [Description("Optional exact scope kind assertion: 'Project' or 'Owner'. When supplied, must match the scope format.")]
+        string? scopeKind = null,
+        CancellationToken cancellationToken = default)
     {
-        var result = await reader.ReadAsync(project, null, cancellationToken);
-        return result.Context ?? throw new ArgumentException("An exact source-reported project scope is required.", nameof(project));
+        var result = await reader.ReadAsync(project, scopeKind, null, cancellationToken);
+        return result.Context ?? throw new ArgumentException(
+            result.Error ?? "An exact project or owner/personal scope is required.",
+            nameof(project));
     }
 
     [McpServerTool(Name = "submit_memory_observation", UseStructuredContent = true)]
-    [Description("Submits one evidence-linked observation for bounded curation and verification. It remains an agent observation, not a verified fact, instruction, preference, permission, or owner-approved decision. Retrying the same submission id and content is idempotent.")]
+    [Description("Submits one evidence-linked observation for bounded curation and verification into an exact project scope or explicit owner/personal scope ('owner:<exact-owner-id>' or 'personal'). It remains an agent observation and unverified, never a verified fact, instruction, preference, permission, or owner-approved decision. Retrying the same submission id and content in the same scope is idempotent.")]
     public Task<AgentMemorySubmissionOutcome> SubmitMemoryObservationAsync(
         [Description("Stable caller-generated idempotency key for this observation.")]
         string submissionId,
-        [Description("Exact project or working-directory scope. Cross-project matching is not performed.")]
+        [Description("Exact project/working-directory scope or explicit owner/personal scope ('owner:<exact-owner-id>' or 'personal'). Cross-scope matching is never performed.")]
         string project,
         [Description("The observation text. Banter or conversational content must not be submitted as an observation.")]
         string text,
@@ -42,11 +46,14 @@ public sealed class ProjectContextTools(
         string? uncertainty = null,
         [Description("Optional expiry for time-sensitive observations.")]
         DateTimeOffset? validUntilUtc = null,
+        [Description("Optional exact scope kind assertion: 'Project' or 'Owner'. When supplied, must match the scope format.")]
+        string? scopeKind = null,
         CancellationToken cancellationToken = default) =>
         submissionCoordinator.SubmitAsync(new AgentMemorySubmission
         {
             SubmissionId = submissionId,
             Project = project,
+            ScopeKind = MemoryScope.ParseOptionalKind(scopeKind),
             Text = text,
             SubmittedBy = submittedBy,
             Kind = AgentMemoryKind.Observation,

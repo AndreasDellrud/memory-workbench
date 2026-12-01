@@ -47,8 +47,8 @@ app.MapPost("/internal/memory/{memoryId}/schedule", async (
 {
     try
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.Project);
-        var accepted = await acceptedWork.AcceptMaintenanceAsync(memoryId, request.Project.Trim(), request.AttemptId, request.MaxItems, cancellationToken);
+        var scope = MemoryScope.Parse(request.Project);
+        var accepted = await acceptedWork.AcceptMaintenanceAsync(memoryId, scope.Key, request.AttemptId, request.MaxItems, cancellationToken);
         var dispatch = await gateway.DispatchMaintenanceAsync(accepted, cancellationToken);
         return Results.Accepted($"/internal/workflows/{accepted.WorkflowInstanceId}", new
         {

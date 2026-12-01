@@ -126,6 +126,34 @@ public sealed class AuthorizedSyntheticVerificationEvidenceReaderTests
         Assert.Null(examination.Outcome);
     }
 
+    [Fact]
+    public async Task Owner_scope_report_cannot_match_project_scoped_artifact_or_target()
+    {
+        var projectClaim = Claim("The authorized synthetic continuity check passed.");
+        var ownerClaim = projectClaim with { Project = "owner:andreas" };
+        var ownerReportForProject = Report(
+            projectClaim,
+            "continuity-support",
+            "checks/continuity/support",
+            VerificationOutcome.Supports) with
+        {
+            Project = "owner:andreas"
+        };
+        var ownerReportForOwner = Report(
+            ownerClaim,
+            "continuity-support",
+            "checks/continuity/support",
+            VerificationOutcome.Supports);
+
+        var crossScopeExam = await _reader.ExamineAsync(ownerReportForProject, projectClaim, Now, CancellationToken.None);
+        var artifactScopeMismatchExam = await _reader.ExamineAsync(ownerReportForOwner, ownerClaim, Now, CancellationToken.None);
+
+        Assert.Equal(VerificationExaminationStatus.Rejected, crossScopeExam.Status);
+        Assert.Null(crossScopeExam.Outcome);
+        Assert.Equal(VerificationExaminationStatus.Rejected, artifactScopeMismatchExam.Status);
+        Assert.Null(artifactScopeMismatchExam.Outcome);
+    }
+
     private static AgentMemoryRecord Claim(string text) => new()
     {
         Id = "claim-1",

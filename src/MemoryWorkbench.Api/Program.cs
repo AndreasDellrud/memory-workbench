@@ -86,16 +86,20 @@ app.MapGet("/api/dashboard", async (
 });
 
 app.MapGet("/api/context", async (
-    string? project,
     HttpContext httpContext,
     ProjectContextReader reader,
     CancellationToken cancellationToken) =>
 {
-    var result = await reader.ReadAsync(project, CompanionAccess.Grant(httpContext), cancellationToken);
+    if (!TryResolveScopeQuery(httpContext.Request, out var rawScope, out var queryError))
+    {
+        return Results.BadRequest(new { error = queryError });
+    }
+
+    var result = await reader.ReadAsync(rawScope, CompanionAccess.Grant(httpContext), cancellationToken);
     return result.StatusCode switch
     {
         StatusCodes.Status200OK => Results.Bytes(result.Json!, "application/json"),
-        StatusCodes.Status400BadRequest => Results.BadRequest(new { error = "An exact source-reported project scope is required." }),
+        StatusCodes.Status400BadRequest => Results.BadRequest(new { error = result.Error ?? "An exact project or owner/personal scope is required." }),
         _ => Results.StatusCode(result.StatusCode)
     };
 });
@@ -118,7 +122,7 @@ app.MapPost("/api/memory/submissions", async (
         var outcome = await coordinator.SubmitAsync(submission, cancellationToken);
         if (grant is not null)
         {
-            if (!await CompanionAccess.AllowsMemoryAsync(grant, outcome.Memory, repository, cancellationToken))
+            if (!await CompanionAccess.AllowsMemoryAsync(grant, outcome.Memory.Project, outcome.Memory, repository, cancellationToken))
             {
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
@@ -145,16 +149,17 @@ app.MapPost("/api/memory/submissions", async (
 });
 
 app.MapGet("/api/memory", async (
-    string? project,
+    HttpContext httpContext,
     AgentMemoryRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (string.IsNullOrWhiteSpace(project) || project.Length > 4096)
+    if (!TryResolveScopeQuery(httpContext.Request, out var rawScope, out var queryError)
+        || !MemoryScope.TryParse(rawScope, out var scope, out queryError))
     {
-        return Results.BadRequest(new { error = "An exact project scope is required." });
+        return Results.BadRequest(new { error = queryError });
     }
 
-    return Results.Ok(await repository.GetForProjectAsync(project.Trim(), cancellationToken));
+    return Results.Ok(await repository.GetForProjectAsync(scope!.Key, cancellationToken));
 });
 
 app.MapGet("/api/memory/{memoryId}", async (
@@ -178,16 +183,17 @@ app.MapGet("/api/memory/{memoryId}/history", async (
 });
 
 app.MapGet("/api/memory-maintenance/runs", async (
-    string? project,
+    HttpContext httpContext,
     AgentMemoryRepository repository,
     CancellationToken cancellationToken) =>
 {
-    if (string.IsNullOrWhiteSpace(project) || project.Length > 4096)
+    if (!TryResolveScopeQuery(httpContext.Request, out var rawScope, out var queryError)
+        || !MemoryScope.TryParse(rawScope, out var scope, out queryError))
     {
-        return Results.BadRequest(new { error = "An exact project scope is required." });
+        return Results.BadRequest(new { error = queryError });
     }
 
-    return Results.Ok(await repository.GetMaintenanceRunsAsync(project.Trim(), cancellationToken));
+    return Results.Ok(await repository.GetMaintenanceRunsAsync(scope!.Key, cancellationToken));
 });
 
 app.MapGet("/api/memory/{memoryId}/verification-assessments", async (
@@ -711,6 +717,22 @@ app.MapPost("/api/candidates/review", async (
 });
 
 app.Run();
+
+static bool TryResolveScopeQuery(HttpRequest request, out string? rawScope, out string? error)
+{
+    var projectValues = request.Query["project"];
+    var scopeValues = request.Query["scope"];
+    if (request.Query.Count != 1 || projectValues.Count + scopeValues.Count != 1)
+    {
+        rawScope = null;
+        error = "Supply exactly one 'project' or 'scope' query parameter.";
+        return false;
+    }
+
+    rawScope = projectValues.Count == 1 ? projectValues[0] : scopeValues[0];
+    error = null;
+    return true;
+}
 
 static async Task<object> TryGetWorkflowStatusAsync(
     DaprClient daprClient,

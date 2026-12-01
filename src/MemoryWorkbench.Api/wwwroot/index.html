@@ -25,8 +25,8 @@
   <header><h1>Memory Workbench</h1><p class="muted">Evidence-linked agent memory, bounded maintenance, and exact-scope inspection.</p></header>
   <section>
     <h2>Inspect agent memory</h2>
-    <p>Agents submit evidence-linked observations through the API or MCP. Retained observations are not automatically verified or owner-approved. Load one exact project scope to inspect current, stale, disputed, duplicate and superseded records. Corrections remain linked to the original history.</p>
-    <form id="memory-scope" class="row"><label>Exact project scope <input id="memory-project" size="48" required placeholder="/home/you/project"></label><button>Load memory</button></form>
+    <p>Agents submit evidence-linked observations through the API or MCP. Retained observations are not automatically verified or owner-approved. Load one exact project scope (for example <code>/home/you/project</code>) or explicit owner/personal scope (<code>owner:&lt;id&gt;</code> or <code>personal</code>) to inspect current, stale, disputed, duplicate and superseded records. Corrections remain linked to the original history.</p>
+    <form id="memory-scope" class="row"><label>Exact scope <input id="memory-project" size="48" required placeholder="/home/you/project or owner:andreas or personal"></label><button>Load memory</button></form>
     <p id="memory-message" role="status" class="muted"></p>
     <div id="memories"></div>
   </section>
@@ -79,7 +79,7 @@
     function memoryCard(item) {
       const card=document.createElement('article'); card.className='candidate'; card.dataset.status=item.lifecycle;
       const heading=document.createElement('h3'); heading.textContent=`${item.kind} · ${item.lifecycle} · ${item.verification}`; card.append(heading);
-      card.append(field('Authority',item.authority),field('Submitted by',item.submittedBy),field('Submitted at',item.submittedAtUtc));
+      card.append(field('Scope',`${item.scopeKind} · ${item.project}`),field('Authority',item.authority),field('Submitted by',item.submittedBy),field('Submitted at',item.submittedAtUtc));
       const text=document.createElement('pre'); text.textContent=item.text; card.append(text);
       card.append(field('Evidence',`${item.evidence.sourceType} · ${item.evidence.sourceId} · ${item.evidence.locator}`));
       if (item.uncertainty) card.append(field('Uncertainty',item.uncertainty));

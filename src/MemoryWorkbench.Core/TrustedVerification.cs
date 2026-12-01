@@ -30,6 +30,7 @@ public sealed record MemoryVerificationAssessment
     public required string Id { get; init; }
     public required string RunId { get; init; }
     public required string Project { get; init; }
+    public MemoryScopeKind ScopeKind => MemoryScope.Classify(Project);
     public required string ReportMemoryId { get; init; }
     public required string TargetMemoryId { get; init; }
     public required VerificationExaminationStatus Status { get; init; }

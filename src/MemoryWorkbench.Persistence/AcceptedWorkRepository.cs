@@ -85,11 +85,12 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
     public async Task<AcceptedMaintenanceRequest> AcceptMaintenanceAsync(
         string memoryId, string project, string attemptId, int maxItems, CancellationToken cancellationToken)
     {
+        var scope = MemoryScope.Parse(project);
         await using var session = store.LightweightSession();
         await BeginCaptureAsync(session, cancellationToken);
         var memory = await session.LoadAsync<AgentMemoryRecord>(memoryId, cancellationToken)
             ?? throw new MemoryNotFoundException(memoryId);
-        if (!string.Equals(memory.Project, project, StringComparison.Ordinal)) throw new MemoryScopeConflictException(memoryId, project);
+        if (!string.Equals(memory.Project, scope.Key, StringComparison.Ordinal)) throw new MemoryScopeConflictException(memoryId, scope.Key);
         var request = await CaptureMaintenanceAsync(session, memory, attemptId, maxItems, cancellationToken);
         await session.SaveChangesAsync(cancellationToken);
         return request;
@@ -157,7 +158,7 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
     public async Task<AcceptedWorkBatch> ReadBatchAsync(
         string project, int maxItems, long afterGeneration, long? cutoffGeneration, CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(project);
+        var scope = MemoryScope.Parse(project);
         if (maxItems is < 1 or > 100 || afterGeneration < 0) throw new ArgumentOutOfRangeException(nameof(maxItems));
         await using var session = store.LightweightSession();
         await BeginCaptureAsync(session, cancellationToken);
@@ -165,11 +166,11 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
         var cutoff = cutoffGeneration ?? generation;
         if (cutoff < afterGeneration || cutoff > generation) throw new ArgumentOutOfRangeException(nameof(cutoffGeneration));
         var reviews = await session.Query<AcceptedReviewRequest>()
-            .Where(request => request.Project == project && request.State == AcceptedWorkState.Pending
+            .Where(request => request.Project == scope.Key && request.State == AcceptedWorkState.Pending
                 && request.Generation > afterGeneration && request.Generation <= cutoff)
             .OrderBy(request => request.Generation).Take(maxItems).ToListAsync(cancellationToken);
         var maintenance = await session.Query<AcceptedMaintenanceRequest>()
-            .Where(request => request.Project == project && request.State == AcceptedWorkState.Pending
+            .Where(request => request.Project == scope.Key && request.State == AcceptedWorkState.Pending
                 && request.Generation > afterGeneration && request.Generation <= cutoff)
             .OrderBy(request => request.Generation).Take(maxItems).ToListAsync(cancellationToken);
         return new AcceptedWorkBatch(generation, cutoff, reviews, maintenance);
@@ -177,20 +178,21 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
 
     public async Task<AcceptedWorkCounts> CountAsync(string project, long cutoff, long after, CancellationToken cancellationToken)
     {
+        var scope = MemoryScope.Parse(project);
         await using var session = store.LightweightSession();
         await BeginCaptureAsync(session, cancellationToken);
         var generation = (await session.LoadAsync<AcceptedWorkGeneration>("capture", cancellationToken))?.Value ?? 0;
-        var reviews = session.Query<AcceptedReviewRequest>().Where(request => request.Project == project
+        var reviews = session.Query<AcceptedReviewRequest>().Where(request => request.Project == scope.Key
             && request.State == AcceptedWorkState.Pending && request.Generation <= cutoff);
-        var maintenance = session.Query<AcceptedMaintenanceRequest>().Where(request => request.Project == project
+        var maintenance = session.Query<AcceptedMaintenanceRequest>().Where(request => request.Project == scope.Key
             && request.State == AcceptedWorkState.Pending && request.Generation <= cutoff);
         return new AcceptedWorkCounts(generation,
             await reviews.CountAsync(cancellationToken) + await maintenance.CountAsync(cancellationToken),
             await reviews.Where(request => request.Generation > after).CountAsync(cancellationToken)
                 + await maintenance.Where(request => request.Generation > after).CountAsync(cancellationToken),
-            await session.Query<AcceptedReviewRequest>().Where(request => request.Project == project
+            await session.Query<AcceptedReviewRequest>().Where(request => request.Project == scope.Key
                 && request.Generation <= cutoff && request.State == AcceptedWorkState.Conflict).CountAsync(cancellationToken)
-                + await session.Query<AcceptedMaintenanceRequest>().Where(request => request.Project == project
+                + await session.Query<AcceptedMaintenanceRequest>().Where(request => request.Project == scope.Key
                     && request.Generation <= cutoff && request.State == AcceptedWorkState.Conflict).CountAsync(cancellationToken));
     }
 

@@ -133,8 +133,10 @@ with `Mode` exactly `Restricted` and at least one distinct grant. If the section
 is absent, the API is unprotected for standalone development. A present but
 invalid section fails startup; it never falls back to unprotected mode.
 
-Each grant binds one exact `Caller`, `Project`, and non-empty list of exact
-`SourceIds` to a configured SHA-256 digest. The digest is SHA-256 over the
+Each grant binds one exact `Caller`, `Project` (an exact project scope or explicit
+owner/personal scope `owner:<exact-owner-id>` / `personal`), optional `OwnerScopes`
+(an array of additional distinct exact owner/personal scopes), and a non-empty list
+of exact `SourceIds` to a configured SHA-256 digest. The digest is SHA-256 over the
 UTF-8 bytes of the 64-character hexadecimal bearer token. Configure only the
 digest; do not put the bearer token in application configuration. This is a
 shape-only example with a non-enrolled placeholder digest, not a usable
@@ -170,13 +172,16 @@ header, where `<token>` is 64 hexadecimal characters. Requests must arrive over
 a loopback connection. `GET /health` is allowed without a bearer token from
 loopback; it does not establish readiness of any consumer workflow.
 
-The grant's caller, project, and source IDs are exact values: they are not
-trimmed or case-folded. Context requests must use the grant's exact project.
-Submission `SubmittedBy` and `Project` must equal the grant's values, and its
-evidence `SourceId` must be in the grant. Submission references and stored
-memory references are authorized recursively under the same grant. Context
-retrieval is denied as a whole if any returned candidate or memory, including
-its required references, falls outside the grant.
+The grant's caller, project, owner scopes, and source IDs are exact values: they are not
+trimmed or case-folded. Context requests must use one exact scope approved by the grant
+(via either `?project=` or `?scope=`, never both). Submission `SubmittedBy` and `Project`
+must match the grant's caller and an exact scope approved by the grant, and its evidence
+`SourceId` must be in the grant. Submission references and stored memory references are
+authorized recursively under the same grant **and the same exact scope** — even when a
+grant approves both a project scope and an owner/personal scope, records and references
+never cross between scopes. Context retrieval is denied as a whole if any returned
+candidate or memory, including its required references, falls outside the requested scope
+or the grant.
 
 Duplicate JSON properties are rejected. A submission request body is limited
 to 64 KiB. Unexpected failures in restricted mode return a generic error
@@ -190,16 +195,17 @@ corrections.
 
 ## Endpoints
 
-### `GET /api/context?project=<exact-project>`
+### `GET /api/context?project=<exact-scope>` (or `?scope=<exact-scope>`)
 
-Returns the composed context for the grant's project, using the project-context
-response shape. Alongside current context, the response includes a
-`supersededMemories` array of same-project historical claim records that
+Returns the composed context for one exact approved project scope or explicit
+owner/personal scope (`owner:<exact-owner-id>` or `personal`), using the project-context
+response shape with `scopeKind` (`Project` or `Owner`). Alongside current context, the response includes a
+`supersededMemories` array of same-scope historical claim records that
 preserve the original rationale and provenance after correction. These entries
 are never current and must never be used as a basis to avoid abstaining when
 current context is absent. An expired superseded claim remains superseded; it
-is not relabeled stale. The query must contain only one `project` parameter.
-No fuzzy or cross-project lookup is performed.
+is not relabeled stale. The query must contain only one `project` or `scope` parameter.
+No fuzzy or cross-scope lookup is performed.
 
 The restricted query reads at most 101 candidates and 101 memories before
 checking the combined count. If that count exceeds 100, it returns a bodyless
@@ -210,12 +216,16 @@ response.
 ### `POST /api/memory/submissions`
 
 Accepts a JSON `AgentMemorySubmission` with required fields `SubmissionId`,
-`Project`, `Text`, `SubmittedBy`, `Kind`, and `Evidence`; `Evidence` requires
-`SourceType`, `SourceId`, and `Locator`. Optional fields are `Sha256` on
+`Project` (an exact project scope or explicit `owner:<exact-owner-id>` / `personal` scope),
+`Text`, `SubmittedBy`, `Kind`, and `Evidence`; `Evidence` requires
+`SourceType`, `SourceId`, and `Locator`. Optional fields are `ScopeKind` (`Project` or `Owner`,
+validated against `Project` when present), `Sha256` on
 evidence, `Uncertainty`, `RelatedMemoryId`, `VerificationOutcome`, and
-`ValidUntilUtc`. Enum values use their string names. The submission project,
-caller and evidence source must match the grant. A stable submission ID with
-the same payload is idempotent; reusing it with a different payload returns a
+`ValidUntilUtc`. Enum values use their string names. The submission scope,
+caller and evidence source must match the grant. Owner/personal scope submissions
+remain `AgentObservation` / `Unverified` and never establish owner authority,
+inferred preferences, instructions, or permissions. A stable submission ID with
+the same payload in the same scope is idempotent; reusing it with a different payload returns a
 conflict.
 
 When the record is stored but maintenance scheduling is unavailable, the API

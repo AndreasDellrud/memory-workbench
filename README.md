@@ -67,12 +67,15 @@ These are local operational endpoints and do not yet establish an authenticated
 owner boundary. The exact-hash confirmation prevents accidental source mismatch;
 it is not authorization. Keep the development API on loopback and do not expose
 the deletion endpoint to an untrusted network.
-Reviewed imports and active agent memory can be retrieved for one exact project through
-`GET /api/context?project=...` or the read-only Streamable HTTP MCP endpoint at
-`/mcp` using the `get_project_context` tool. Retrieval never performs fuzzy or
-cross-project matching and returns an explicit abstention when no accepted current
-finding or retained current observation exists. Source requests and coordination
-records remain separate evidence and grant no execution or permission authority.
+Reviewed imports and active agent memory can be retrieved for one exact project scope
+or explicit owner/personal cross-project scope (`owner:<exact-owner-id>` or `personal`)
+through `GET /api/context?project=...` (or `?scope=...`) or the Streamable HTTP MCP
+endpoint at `/mcp` using the `get_project_context` tool. Retrieval never performs fuzzy
+matching or implicit cross-scope bleed and returns an explicit abstention when no
+accepted current finding or retained current observation exists. Source requests and
+coordination records remain separate evidence and grant no execution or permission
+authority; owner/personal scope observations remain `AgentObservation` / `Unverified`
+and never establish inferred preferences, instructions, or permissions.
 Agents submit an observation through `POST /api/memory/submissions` or the
 idempotent MCP `submit_memory_observation` tool. The broader HTTP contract also
 supports reported outcomes, evidence-linked corrections, verification evidence,

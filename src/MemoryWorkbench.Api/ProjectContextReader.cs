@@ -5,7 +5,11 @@ using Microsoft.Extensions.Options;
 
 namespace MemoryWorkbench.Api;
 
-public sealed record ProjectContextReadResult(int StatusCode, ProjectKnowledgeContext? Context = null, byte[]? Json = null);
+public sealed record ProjectContextReadResult(
+    int StatusCode,
+    ProjectKnowledgeContext? Context = null,
+    byte[]? Json = null,
+    string? Error = null);
 
 /// <summary>Shared retrieval boundary for REST and MCP; a denied read never becomes abstention.</summary>
 public sealed class ProjectContextReader(
@@ -14,25 +18,37 @@ public sealed class ProjectContextReader(
     ProjectContextComposer composer,
     IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> jsonOptions)
 {
-    public async Task<ProjectContextReadResult> ReadAsync(string? project, CompanionGrant? grant, CancellationToken cancellationToken)
+    public Task<ProjectContextReadResult> ReadAsync(
+        string? project,
+        CompanionGrant? grant,
+        CancellationToken cancellationToken) =>
+        ReadAsync(project, null, grant, cancellationToken);
+
+    public async Task<ProjectContextReadResult> ReadAsync(
+        string? project,
+        string? scopeKind,
+        CompanionGrant? grant,
+        CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(project) || project.Length > 4096)
-            return new(StatusCodes.Status400BadRequest);
-        if (grant is not null && project != grant.Project)
+        if (!MemoryScope.TryParseOptionalKind(scopeKind, out var expectedKind, out var kindError))
+            return new(StatusCodes.Status400BadRequest, Error: kindError);
+        if (!MemoryScope.TryParse(project, expectedKind, out var scope, out var scopeError))
+            return new(StatusCodes.Status400BadRequest, Error: scopeError);
+        if (grant is not null && !grant.AllowsScope(project!))
             return new(StatusCodes.Status403Forbidden);
 
         int? limit = grant is null ? null : CompanionAccess.MaximumContextRecords + 1;
-        var candidatesTask = repository.GetCandidatesForProjectAsync(project.Trim(), cancellationToken, limit);
-        var memoriesTask = memoryRepository.GetForProjectAsync(project.Trim(), cancellationToken, limit);
+        var candidatesTask = repository.GetCandidatesForProjectAsync(scope!.Key, cancellationToken, limit);
+        var memoriesTask = memoryRepository.GetForProjectAsync(scope.Key, cancellationToken, limit);
         await Task.WhenAll(candidatesTask, memoriesTask);
         var candidates = await candidatesTask;
         var memories = await memoriesTask;
         if (grant is not null && candidates.Count + memories.Count > CompanionAccess.MaximumContextRecords)
             return new(StatusCodes.Status413PayloadTooLarge);
-        if (grant is not null && !CompanionAccess.AllowsContext(grant, candidates, memories))
+        if (grant is not null && !CompanionAccess.AllowsContext(grant, scope.Key, candidates, memories))
             return new(StatusCodes.Status403Forbidden);
 
-        var context = composer.Compose(project.Trim(), candidates, memories);
+        var context = composer.Compose(scope.Key, candidates, memories);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(context, jsonOptions.Value.SerializerOptions);
         return grant is not null && bytes.Length > CompanionAccess.MaximumContextBytes
             ? new(StatusCodes.Status413PayloadTooLarge)

@@ -28,6 +28,7 @@ public sealed record MemoryMaintenanceRun
 {
     public required string Id { get; init; }
     public required string Project { get; init; }
+    public MemoryScopeKind ScopeKind => MemoryScope.Classify(Project);
     public required MaintenanceRole Role { get; init; }
     public required int MaxItems { get; init; }
     public required int EligibleItems { get; init; }
@@ -55,7 +56,11 @@ public sealed class MemoryMaintenancePlanner
         IReadOnlyList<MemoryVerificationAssessment>? existingAssessments = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command.RunId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(command.Project);
+        var scope = MemoryScope.Parse(command.Project);
+        if (!string.Equals(command.Project, scope.Key, StringComparison.Ordinal))
+        {
+            command = command with { Project = scope.Key };
+        }
         if (command.MaxItems is < 1 or > 1000)
         {
             throw new ArgumentOutOfRangeException(nameof(command), "Maintenance max items must be between 1 and 1000.");
@@ -162,13 +167,15 @@ public sealed class MemoryMaintenancePlanner
         IDictionary<string, AgentMemoryRecord> working,
         ICollection<MemoryRecordTransition> transitions)
     {
-        if (correction.RelatedMemoryId is null || !working.TryGetValue(correction.RelatedMemoryId, out var target))
+        if (correction.RelatedMemoryId is null
+            || !working.TryGetValue(correction.RelatedMemoryId, out var target)
+            || !string.Equals(target.Project, correction.Project, StringComparison.Ordinal))
         {
             return (correction with
             {
                 Lifecycle = MemoryLifecycle.Disputed,
                 LastCuratorRunId = command.RunId
-            }, "The correction target does not exist; the correction cannot silently replace another record.");
+            }, "The correction target does not exist in this exact scope; the correction cannot silently replace another record.");
         }
 
         if (target.Authority == MemoryAuthority.OwnerCorrection)
