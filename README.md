@@ -37,8 +37,8 @@ examines the underlying evidence. Conversation is excluded from knowledge;
 expired records remain inspectable as stale and are filtered at retrieval time
 even before a maintenance sweep records that transition.
 Maintenance cannot supersede an owner correction or grant instruction, permission
-or owner-decision authority. The local UI can inspect exact-scope records and
-their history. It intentionally has no owner-correction write until a narrow,
+or owner-decision authority. The local UI opens with an all-scope overview and supports search, exact-scope
+filters and inline record history. It intentionally has no owner-correction write until a narrow,
 authenticated Pilot Inbox decision integration exists; accepting a caller-supplied
 owner name would not establish owner authority.
 
@@ -76,6 +76,16 @@ accepted current finding or retained current observation exists. Source requests
 coordination records remain separate evidence and grant no execution or permission
 authority; owner/personal scope observations remain `AgentObservation` / `Unverified`
 and never establish inferred preferences, instructions, or permissions.
+In standalone mode, `GET /api/memory/scopes` summarizes the stored lifecycle
+states by exact scope. `GET /api/memory/search` returns a page with
+`items`, `totalCount`, `limit` and `offset`. It accepts an optional exact
+`project` or `scope`, `scopeKind`, `lifecycle`, `kind`, `verification` and
+`q` for case-insensitive substring search. Use `kind=Conversation` to find
+conversation records. Pages default to 25 records, with a limit of 100 and an
+offset of at most 100,000. Sort defaults to `newest` and also accepts `oldest`.
+The original `GET /api/memory?project=...` exact-scope array remains available.
+Restricted companion grants cannot call the inspection endpoints.
+
 Agents submit an observation through `POST /api/memory/submissions` or the
 idempotent MCP `submit_memory_observation` tool. The broader HTTP contract also
 supports reported outcomes, evidence-linked corrections, verification evidence,

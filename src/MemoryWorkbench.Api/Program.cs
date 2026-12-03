@@ -62,6 +62,7 @@ app.MapGet("/api/antiforgery", (Microsoft.AspNetCore.Antiforgery.IAntiforgery an
     Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
 app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
 app.MapMcp("/mcp");
+app.MapMemoryInspection();
 
 app.MapGet("/api/dashboard", async (
     WorkbenchRepository repository,

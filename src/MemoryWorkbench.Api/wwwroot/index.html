@@ -5,43 +5,177 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Memory Workbench</title>
   <style>
-    :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #101512; color: #e8eee9; }
-    body { max-width: 1080px; margin: 0 auto; padding: 2rem 1.2rem 5rem; }
-    h1, h2, h3 { line-height: 1.2; } h1 { color: #a9e5bf; }
-    section, article { border: 1px solid #35453b; border-radius: 10px; padding: 1rem; margin: 1rem 0; background: #171f1a; }
-    button, input, textarea { font: inherit; padding: .55rem .8rem; border-radius: 6px; border: 1px solid #688174; }
-    input, textarea { background:#0c100e; color:#e8eee9; } textarea { width:min(100%, 52rem); min-height:5rem; display:block; }
-    button { cursor: pointer; background: #b7edc7; color: #102015; font-weight: 650; }
-    button.secondary { background: transparent; color: #d8e7dc; } button:disabled { opacity: .55; cursor: wait; }
-    a { color: #9bd6fa; } .muted { color: #acbbb0; } .error { color: #ffb6aa; white-space: pre-wrap; }
-    .row { display:flex; gap:1rem; flex-wrap:wrap; align-items:center; } .pill { border:1px solid #688174; border-radius:20px; padding:.1rem .55rem; font-size:.85rem; }
-    .candidate { border-left: 3px solid #688174; padding-left: 1rem; } .candidate[data-status="Accepted"] { border-color:#83d99d; }
-    .candidate[data-status="Rejected"] { border-color:#df8f82; } .candidate[data-status="Pending"] { border-color:#e4ca74; }
-    pre { overflow:auto; background:#0c100e; padding:1rem; border-radius:8px; white-space:pre-wrap; overflow-wrap:anywhere; }
-    label { display:block; margin:.5rem 0; } small { color:#b6c5bb; }
+    :root {
+      color-scheme: dark;
+      font: 16px/1.5 system-ui, sans-serif;
+      background: #101612;
+      color: #e8eee9;
+      --panel: #18201b;
+      --line: #394b40;
+      --muted: #b2c2b7;
+      --accent: #b7edc7;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { max-width: 1280px; margin: auto; padding: 1.8rem clamp(1rem, 3vw, 2.5rem) 4rem; }
+    h1, h2, h3 { line-height: 1.2; margin: 0; }
+    h1 { font-size: clamp(1.35rem, 4vw, 1.75rem); letter-spacing: -.035em; }
+    h2 { font-size: 1.5rem; letter-spacing: -.025em; }
+    h3 { font-size: 1.05rem; }
+    p { margin: .55rem 0; }
+    .masthead, .section-heading, .pager { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; }
+    .masthead { border-bottom: 1px solid var(--line); padding-bottom: 1rem; margin-bottom: 1.75rem; }
+    .brand { display: inline-flex; align-items: center; gap: .7rem; }
+    .brand svg { width: 1.65rem; height: 1.65rem; color: var(--accent); }
+    .navigation { display: flex; flex-wrap: wrap; gap: .25rem; }
+    .navigation button { border-color: transparent; background: transparent; color: var(--muted); }
+    button.secondary[aria-pressed="true"], .navigation button[aria-pressed="true"] { border-color: #7fbd97; background: #253b2d; color: var(--accent); }
+    .section-heading { margin-bottom: 1rem; }
+    section.panel, article, .scope-directory, .memory-form { border: 1px solid var(--line); border-radius: 12px; padding: 1rem; background: var(--panel); min-width: 0; }
+    article, section.panel { margin: .65rem 0; overflow-wrap: anywhere; }
+    button, input, select, textarea { font: inherit; padding: .48rem .7rem; border-radius: 7px; border: 1px solid #667f70; }
+    button, summary { cursor: pointer; }
+    button { background: var(--accent); color: #102015; font-weight: 650; }
+    button.secondary { background: transparent; color: #e0ebe3; }
+    button.secondary:hover:not(:disabled), .navigation button:hover, summary:hover { background: #2a3a30; }
+    button:disabled { opacity: .48; cursor: default; }
+    input, select, textarea { background: #0e1510; color: inherit; min-width: 0; font-weight: 400; }
+    input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid #a8edbd; outline-offset: 3px; }
+    input[type="file"] { max-width: 100%; }
+    a { color: #9bd6fa; }
+    label { display: block; font-size: .86rem; font-weight: 600; }
+    .muted, small { color: var(--muted); }
+    .error { color: #ffc0b4; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .row { display: flex; gap: .65rem; flex-wrap: wrap; align-items: center; }
+    .overview-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .65rem; margin: 0 0 1.1rem; }
+    .overview-stats div { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+    .overview-stats dt { color: var(--muted); font-size: .83rem; }
+    .overview-stats dd { margin: 0; font-size: 1.65rem; color: var(--accent); font-variant-numeric: tabular-nums; }
+    .memory-layout { display: grid; grid-template-columns: minmax(14rem, 19rem) minmax(0, 1fr); grid-template-areas: "scopes search" "scopes records"; grid-template-rows: auto 1fr; gap: 1.1rem; align-items: start; }
+    .scope-directory { grid-area: scopes; }
+    #scope-message:empty, .scope-list:empty { display: none; }
+    .scope-directory h3 { margin-bottom: .65rem; }
+    .scope-list { display: grid; gap: .4rem; max-height: 31rem; overflow: auto; padding: .2rem .25rem; }
+    .scope-button { width: 100%; display: grid; gap: .18rem; text-align: left; padding: .55rem .65rem; overflow-wrap: anywhere; }
+    .scope-button small { font-size: .73rem; font-weight: 450; }
+    .memory-form { grid-area: search; display: grid; gap: .65rem; }
+    .memory-results { grid-area: records; min-width: 0; }
+    .search-row { display: grid; grid-template-columns: 1fr auto; gap: .55rem; align-items: end; }
+    .search-row input, .exact-scope input { display: block; width: 100%; margin-top: .2rem; }
+    .filters { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
+    .filters select { border-radius: 99px; padding: .32rem .62rem; font-size: .82rem; max-width: 100%; }
+    .results-heading { justify-content: space-between; }
+    .badges { display: flex; flex-wrap: wrap; gap: .34rem; min-width: 0; }
+    .pill { border: 1px solid #4d6757; background: #202c24; border-radius: 20px; padding: .1rem .5rem; font-size: .77rem; overflow-wrap: anywhere; }
+    .scope-pill { color: var(--accent); border-color: #5a8268; }
+    .memory-text { white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 530; }
+    .preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+    .record-details { gap: .5rem; align-items: start; margin-top: .55rem; }
+    .record-details details[open] { width: 100%; }
+    summary { width: fit-content; color: var(--accent); border-radius: 4px; padding: 0 .25rem; font-size: .88rem; font-weight: 600; }
+    .history-list { padding-left: 1.5rem; }
+    .history-list li { margin: .5rem 0; }
+    .candidate { border-left: 3px solid #688174; }
+    .candidate[data-status="Accepted"], .candidate[data-status="Active"] { border-left-color: #83d99d; }
+    .candidate[data-status="Rejected"], .candidate[data-status="Disputed"] { border-left-color: #df8f82; }
+    .candidate[data-status="Pending"], .candidate[data-status="Stale"] { border-left-color: #e4ca74; }
+    pre { overflow: auto; background: #0c100e; padding: 1rem; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #detail > h2 { margin-top: 1.3rem; }
+    @media (max-width: 750px) {
+      body { padding-top: 1.1rem; }
+      .masthead { margin-bottom: 1rem; }
+      .navigation button { font-size: .84rem; padding-inline: .5rem; }
+      .section-heading h2 { font-size: 1.25rem; }
+      .overview-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr)); }
+      .overview-stats div { padding: .5rem .65rem; }
+      .overview-stats dd { font-size: 1.35rem; }
+      .memory-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "search" "scopes" "records"; grid-template-rows: auto auto 1fr; }
+      .scope-list { max-height: 9.5rem; }
+    }
   </style>
 </head>
 <body>
-  <header><h1>Memory Workbench</h1><p class="muted">Evidence-linked agent memory, bounded maintenance, and exact-scope inspection.</p></header>
-  <section>
-    <h2>Inspect agent memory</h2>
-    <p>Agents submit evidence-linked observations through the API or MCP. Retained observations are not automatically verified or owner-approved. Load one exact project scope (for example <code>/home/you/project</code>) or explicit owner/personal scope (<code>owner:&lt;id&gt;</code> or <code>personal</code>) to inspect current, stale, disputed, duplicate and superseded records. Corrections remain linked to the original history.</p>
-    <form id="memory-scope" class="row"><label>Exact scope <input id="memory-project" size="48" required placeholder="/home/you/project or owner:andreas or personal"></label><button>Load memory</button></form>
-    <p id="memory-message" role="status" class="muted"></p>
-    <div id="memories"></div>
-  </section>
-  <section>
-    <h2>Import a selected source</h2>
-    <p>Choose either a declared-synthetic <code>.json</code> fixture or a Codex rollout <code>.jsonl</code> export. Only the selected file is read; this app never scans local session histories. Upload only a source you are authorized to import. Files may be up to 16 MiB. Source text remains untrusted evidence and is never executed.</p>
-    <form id="upload"><input type="file" name="source" accept="application/json,.json,.jsonl" required><button>Archive and process</button></form>
-    <p id="upload-message" role="status" class="muted"></p>
-  </section>
-  <section><div class="row"><h2>Sources</h2><button id="refresh" class="secondary">Refresh</button></div><div id="sources" class="muted">Loading…</div></section>
-  <main id="detail"></main>
+  <header class="masthead">
+    <div class="brand">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 9-4 9 4-9 4-9-4Zm0 5 9 4 9-4M3 17l9 4 9-4"/></svg>
+      <h1>Memory Workbench</h1>
+    </div>
+    <nav class="navigation" aria-label="Workbench">
+      <button type="button" aria-controls="memory-view" aria-pressed="true">Agent memory</button>
+      <button type="button" aria-controls="sources-view" aria-pressed="false">Sources &amp; review</button>
+      <button type="button" aria-controls="import-view" aria-pressed="false">Import</button>
+    </nav>
+  </header>
+  <main>
+    <section id="memory-view" aria-labelledby="memory-title">
+      <div class="section-heading">
+        <h2 id="memory-title">Agent memory overview</h2>
+        <button type="button" id="refresh-memory" class="secondary">Refresh</button>
+      </div>
+      <dl class="overview-stats">
+        <div><dt>Total memories</dt><dd id="total-memories">—</dd></div>
+        <div><dt>Active</dt><dd id="active-memories">—</dd></div>
+        <div><dt>Non-current</dt><dd id="non-current-memories">—</dd></div>
+        <div><dt>Project scopes</dt><dd id="project-scopes">—</dd></div>
+        <div><dt>Owner scopes</dt><dd id="owner-scopes">—</dd></div>
+      </dl>
+      <div class="memory-layout">
+        <form id="memory-scope" class="memory-form" aria-label="Search agent memory">
+          <div class="search-row">
+            <label>Search memory <input type="search" name="q" maxlength="256" placeholder="Text, scope, submitter, evidence…"></label>
+            <button>Search</button>
+          </div>
+          <label class="exact-scope">Exact scope
+            <input id="memory-project" name="project" maxlength="4096" placeholder="Any scope · enter an exact project or owner scope">
+          </label>
+          <div class="filters">
+            <select name="scopeKind" aria-label="Scope kind"><option value="">All scope kinds</option><option>Project</option><option>Owner</option></select>
+            <select name="lifecycle" aria-label="Lifecycle"><option value="">All lifecycles</option><option>Active</option><option>Pending</option><option>Stale</option><option>Disputed</option><option>Superseded</option><option>Duplicate</option><option>Excluded</option></select>
+            <select name="kind" aria-label="Memory kind"><option value="">All kinds</option><option>Observation</option><option value="ReportedOutcome">Reported outcome</option><option>Correction</option><option value="VerificationEvidence">Verification evidence</option><option>Conversation</option></select>
+            <select name="verification" aria-label="Verification"><option value="">All verification states</option><option>Unverified</option><option>Supported</option><option>Refuted</option><option>Contested</option><option value="NotApplicable">Not applicable</option></select>
+            <select name="sort" aria-label="Sort order"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+            <button type="button" class="secondary" id="reset-memory">Reset</button>
+          </div>
+        </form>
+        <aside class="scope-directory" aria-labelledby="scopes-title">
+          <h3 id="scopes-title">Scopes</h3>
+          <p class="muted"><small>Counts reflect stored lifecycle states.</small></p>
+          <button type="button" id="all-scopes" class="secondary scope-button" aria-pressed="true">All scopes</button>
+          <p id="scope-message" role="status" class="muted"></p>
+          <div id="scope-list" class="scope-list"></div>
+        </aside>
+        <div class="memory-results">
+          <div class="row results-heading">
+            <h3 id="results-title" tabindex="-1">Records</h3>
+            <p id="memory-message" role="status" class="muted"></p>
+          </div>
+          <div id="memories" aria-labelledby="results-title"></div>
+          <div class="pager" id="memory-pager" aria-label="Result pages" hidden>
+            <button type="button" id="previous-memory" class="secondary">Previous</button>
+            <small id="memory-page"></small>
+            <button type="button" id="next-memory" class="secondary">Next</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="sources-view" aria-labelledby="sources-title" hidden>
+      <div class="section-heading"><h2 id="sources-title">Sources &amp; review</h2><button type="button" id="refresh" class="secondary">Refresh</button></div>
+      <div id="sources" class="muted">Loading…</div>
+      <p id="review-message" role="status" class="muted"></p>
+      <div id="detail"></div>
+    </section>
+    <section id="import-view" class="panel" aria-labelledby="import-title" hidden>
+      <h2 id="import-title">Import a selected source</h2>
+      <p>Choose an authorized synthetic <code>.json</code> fixture or Codex rollout <code>.jsonl</code> export up to 16 MiB. Only the selected file is read. Source text remains untrusted evidence.</p>
+      <form id="upload" class="row"><input type="file" name="source" aria-label="Source file" accept="application/json,.json,.jsonl" required><button>Archive and process</button></form>
+      <p id="upload-message" role="status" class="muted"></p>
+    </section>
+  </main>
   <script>
     const sources = document.querySelector('#sources');
     const detail = document.querySelector('#detail');
     const uploadMessage = document.querySelector('#upload-message');
+    const reviewMessage = document.querySelector('#review-message');
     const memories = document.querySelector('#memories');
     const memoryMessage = document.querySelector('#memory-message');
     const esc = value => String(value ?? '—');
@@ -51,9 +185,16 @@
       if (!response.ok) throw new Error(body.error || body.retry || body.schedulingFailure || body.notificationFailure || `${response.status} ${response.statusText}`);
       return body;
     }
+    let sourceListRequest;
+    let sourcesLoaded = false;
     async function refresh() {
+      sourcesLoaded = true;
+      sourceListRequest?.abort();
+      const controller = new AbortController();
+      sourceListRequest = controller;
       try {
-        const rows = await request('/api/dashboard');
+        const rows = await request('/api/dashboard', { signal: controller.signal });
+        if (controller.signal.aborted) return;
         sources.replaceChildren();
         if (!rows.length) { sources.textContent = 'No sources archived yet.'; return; }
         for (const row of rows) {
@@ -61,45 +202,216 @@
           const title = document.createElement('h3'); title.textContent = row.sourceId || row.archiveId.slice(0, 16);
           const locationLabel = row.sourceFormat === 'openai-codex-rollout-jsonl' ? 'Source-reported working directory' : 'Source-reported project';
           const summary = document.createElement('p'); summary.textContent = `${row.project ? `${locationLabel} ${row.project}` : 'Unparsed source'} · ${row.status} · ${row.candidateCount} candidates · workflow ${row.workflow.status}`;
-          const open = document.createElement('button'); open.textContent = 'Review source'; open.onclick = () => showSource(row.archiveId);
+          const open = document.createElement('button'); open.textContent = 'Review source'; open.onclick = () => {
+            reviewMessage.textContent = '';
+            showSource(row.archiveId, true);
+          };
           card.append(title, summary);
           if (row.failure) { const failure = document.createElement('p'); failure.className='error'; failure.textContent = `Processing failed: ${row.failure}`; card.append(failure); }
           card.append(open); sources.append(card);
         }
-      } catch (error) { sources.textContent = `Could not load sources: ${error.message}`; }
+      } catch (error) {
+        if (!controller.signal.aborted) sources.textContent = `Could not load sources: ${error.message}`;
+      }
     }
-    async function showMemories(project) {
-      memories.replaceChildren(); memoryMessage.textContent='Loading scoped memory…';
+    const select = selector => document.querySelector(selector);
+    const memoryForm = select('#memory-scope');
+    const exactScope = select('#memory-project');
+    const scopeList = select('#scope-list');
+    const pageSize = 25;
+    const maximumOffset = 100000;
+    const number = new Intl.NumberFormat();
+    const localDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+    let appliedQuery = new URLSearchParams();
+    let resultRequest;
+    let overviewRequest;
+    let offset = 0;
+
+    function node(tag, value, className) {
+      const element = document.createElement(tag);
+      if (value !== undefined) element.textContent = value;
+      if (className) element.className = className;
+      return element;
+    }
+    function timestamp(value) {
+      const time = node('time', localDate.format(new Date(value)));
+      time.dateTime = value;
+      time.title = value;
+      return time;
+    }
+    function markSelectedScope() {
+      const scope = appliedQuery.get('project') || '';
+      const kind = appliedQuery.get('scopeKind');
+      select('#all-scopes').setAttribute('aria-pressed', String(!scope && !kind));
+      for (const button of scopeList.children) {
+        button.setAttribute('aria-pressed', String(button.dataset.scope === scope && (!kind || kind === button.dataset.kind)));
+      }
+    }
+    async function loadOverview() {
+      overviewRequest?.abort();
+      const requestController = new AbortController();
+      overviewRequest = requestController;
+      const message = select('#scope-message');
+      message.className = 'muted';
+      message.textContent = 'Loading scopes…';
       try {
-        const rows=await request(`/api/memory?project=${encodeURIComponent(project)}`);
-        memoryMessage.textContent=rows.length ? `${rows.length} record${rows.length===1?'':'s'} in exact scope ${project}.` : `No memory records exist for exact scope ${project}.`;
-        for (const item of rows) memories.append(memoryCard(item));
-      } catch (error) { memoryMessage.textContent=`Could not load memory: ${error.message}`; }
+        const scopes = await request('/api/memory/scopes', { signal: requestController.signal });
+        if (requestController.signal.aborted) return;
+        const stats = {
+          'total-memories': scopes.reduce((sum, scope) => sum + scope.totalCount, 0),
+          'active-memories': scopes.reduce((sum, scope) => sum + scope.activeCount, 0),
+          'non-current-memories': scopes.reduce((sum, scope) => sum + scope.nonCurrentCount, 0),
+          'project-scopes': scopes.filter(scope => scope.scopeKind === 'Project').length,
+          'owner-scopes': scopes.filter(scope => scope.scopeKind === 'Owner').length
+        };
+        for (const [id, value] of Object.entries(stats)) select('#' + id).textContent = number.format(value);
+        scopeList.replaceChildren();
+        for (const scope of scopes) {
+          const button = node('button', undefined, 'secondary scope-button');
+          button.type = 'button';
+          button.dataset.scope = scope.project;
+          button.dataset.kind = scope.scopeKind;
+          const breakdown = node('small', `${scope.scopeKind} · ${number.format(scope.totalCount)} total · ${number.format(scope.activeCount)} active`);
+          const lifecycle = [
+            ['stale', scope.staleCount], ['disputed', scope.disputedCount], ['superseded', scope.supersededCount],
+            ['duplicate', scope.duplicateCount], ['pending', scope.pendingCount], ['excluded', scope.excludedCount]
+          ].filter(([, count]) => count).map(([label, count]) => `${number.format(count)} ${label}`).join(' · ');
+          const latest = node('small', 'Latest ');
+          latest.append(timestamp(scope.latestSubmittedAtUtc));
+          button.append(node('span', scope.project), breakdown);
+          if (lifecycle) button.append(node('small', lifecycle));
+          button.append(latest);
+          button.onclick = () => chooseScope(scope.project);
+          scopeList.append(button);
+        }
+        markSelectedScope();
+        message.textContent = scopes.length ? '' : 'No scopes stored yet.';
+      } catch (error) {
+        if (requestController.signal.aborted) return;
+        message.className = 'error';
+        message.textContent = `Could not load scopes: ${error.message}`;
+      }
+    }
+    function chooseScope(project) {
+      exactScope.value = project;
+      memoryForm.elements.scopeKind.value = '';
+      applyFilters();
+    }
+    function applyFilters() {
+      appliedQuery = new URLSearchParams();
+      for (const [name, value] of new FormData(memoryForm)) {
+        if (value.trim()) appliedQuery.set(name, value.trim());
+      }
+      markSelectedScope();
+      loadMemories(0);
+    }
+    async function loadMemories(nextOffset, focusResults = false) {
+      resultRequest?.abort();
+      const requestController = new AbortController();
+      resultRequest = requestController;
+      offset = nextOffset;
+      const query = new URLSearchParams(appliedQuery);
+      query.set('limit', pageSize);
+      query.set('offset', offset);
+      memories.replaceChildren();
+      select('#memory-pager').hidden = true;
+      memoryMessage.className = 'muted';
+      memoryMessage.textContent = 'Loading records…';
+      try {
+        const page = await request(`/api/memory/search?${query}`, { signal: requestController.signal });
+        if (requestController.signal.aborted) return;
+        if (page.items.length === 0 && offset > 0) {
+          const lastOffset = Math.max(0, Math.floor((page.totalCount - 1) / pageSize) * pageSize);
+          loadMemories(Math.min(offset - pageSize, lastOffset), focusResults);
+          return;
+        }
+        const total = number.format(page.totalCount);
+        memoryMessage.textContent = page.totalCount ? `${total} matching ${page.totalCount === 1 ? 'record' : 'records'}` : 'No records match this view.';
+        for (const item of page.items) memories.append(memoryCard(item));
+        const hasMore = page.offset + page.limit < page.totalCount;
+        select('#previous-memory').disabled = page.offset === 0;
+        select('#next-memory').disabled = !hasMore || page.offset + page.limit > maximumOffset;
+        select('#memory-page').textContent = `${number.format(page.offset + 1)}–${number.format(page.offset + page.items.length)} of ${total}`;
+        select('#memory-pager').hidden = page.offset === 0 && !hasMore;
+        if (focusResults) select('#results-title').focus();
+      } catch (error) {
+        if (requestController.signal.aborted) return;
+        memoryMessage.className = 'error';
+        memoryMessage.textContent = `Could not load memory: ${error.message}`;
+      }
     }
     function memoryCard(item) {
-      const card=document.createElement('article'); card.className='candidate'; card.dataset.status=item.lifecycle;
-      const heading=document.createElement('h3'); heading.textContent=`${item.kind} · ${item.lifecycle} · ${item.verification}`; card.append(heading);
-      card.append(field('Scope',`${item.scopeKind} · ${item.project}`),field('Authority',item.authority),field('Submitted by',item.submittedBy),field('Submitted at',item.submittedAtUtc));
-      const text=document.createElement('pre'); text.textContent=item.text; card.append(text);
-      card.append(field('Evidence',`${item.evidence.sourceType} · ${item.evidence.sourceId} · ${item.evidence.locator}`));
-      if (item.uncertainty) card.append(field('Uncertainty',item.uncertainty));
-      if (item.relatedMemoryId) card.append(field('Related memory',item.relatedMemoryId));
-      if (item.duplicateOfMemoryId) card.append(field('Duplicate of',item.duplicateOfMemoryId));
-      if (item.supersededByMemoryId) card.append(field('Superseded by',item.supersededByMemoryId));
-      const history=document.createElement('button'); history.className='secondary'; history.textContent='Show history'; history.onclick=async()=>{
-        history.disabled=true;
-        try { const entries=await request(`/api/memory/${item.id}/history`); const pre=document.createElement('pre'); pre.textContent=entries.map(entry=>`${entry.atUtc} · ${entry.transition} · ${entry.lifecycle}/${entry.verification}\n${entry.reason}`).join('\n\n'); card.append(pre); history.remove(); }
-        catch(error) { history.disabled=false; memoryMessage.textContent=`Could not load history: ${error.message}`; }
-      }; card.append(history);
+      const card = node('article', undefined, 'candidate');
+      card.dataset.status = item.lifecycle;
+      const badges = node('div', undefined, 'badges');
+      badges.append(node('span', `${item.scopeKind} · ${item.project}`, 'pill scope-pill'));
+      for (const value of [item.kind, item.lifecycle, item.verification, item.authority]) {
+        badges.append(node('span', value, 'pill'));
+      }
+      const preview = node('p', item.text, 'memory-text preview');
+      const metadata = node('div', undefined, 'badges');
+      const timeBadge = node('span', undefined, 'pill muted');
+      timeBadge.append(timestamp(item.submittedAtUtc));
+      metadata.append(timeBadge, node('span', `Evidence · ${item.evidence.locator}`, 'pill muted'));
+      const details = node('details');
+      details.append(
+        node('summary', 'Record details'),
+        node('p', item.text, 'memory-text'),
+        field('Submitted by', item.submittedBy),
+        field('Evidence', `${item.evidence.sourceType} · ${item.evidence.sourceId} · ${item.evidence.locator}`)
+      );
+      for (const [label, value] of [
+        ['Uncertainty', item.uncertainty], ['Valid until', item.validUntilUtc], ['Related memory', item.relatedMemoryId],
+        ['Duplicate of', item.duplicateOfMemoryId], ['Superseded by', item.supersededByMemoryId]
+      ]) {
+        if (value) details.append(field(label, value));
+      }
+      details.ontoggle = () => { preview.hidden = details.open; };
+      const history = node('details');
+      const historyBody = node('div');
+      history.append(node('summary', 'History'), historyBody);
+      let historyLoading = false;
+      let historyLoaded = false;
+      history.ontoggle = async () => {
+        if (!history.open || historyLoaded || historyLoading) return;
+        historyLoading = true;
+        historyBody.replaceChildren(node('p', 'Loading history…', 'muted'));
+        try {
+          const entries = await request(`/api/memory/${encodeURIComponent(item.id)}/history`);
+          const list = node('ol', undefined, 'history-list');
+          for (const entry of entries) {
+            const row = node('li');
+            const heading = node('strong', entry.transition);
+            const context = node('small', ` · ${entry.lifecycle} / ${entry.verification} · ${entry.actor} · `);
+            context.append(timestamp(entry.atUtc));
+            row.append(heading, context, node('p', entry.reason));
+            list.append(row);
+          }
+          historyBody.replaceChildren(entries.length ? list : node('p', 'No history recorded.', 'muted'));
+          historyLoaded = true;
+        } catch (error) {
+          historyBody.replaceChildren(node('p', `Could not load history: ${error.message}. Reopen to retry.`, 'error'));
+        } finally {
+          historyLoading = false;
+        }
+      };
+      const controls = node('div', undefined, 'row record-details');
+      controls.append(details, history);
+      card.append(badges, preview, metadata, controls);
       return card;
     }
     function field(label, value) { const p=document.createElement('p'); const strong=document.createElement('strong'); strong.textContent=`${label}: `; p.append(strong, document.createTextNode(esc(value))); return p; }
-    async function showSource(id) {
-      detail.replaceChildren(); const section=document.createElement('section'); section.textContent='Loading source…'; detail.append(section);
+    async function showSource(id, focusHeading = false) {
+      id = encodeURIComponent(id);
+      detail.replaceChildren(); const section=document.createElement('section'); section.className='panel'; section.textContent='Loading source…'; detail.append(section);
       try {
         const status=await request(`/api/sources/${id}/status`);
         section.replaceChildren();
         const heading=document.createElement('h2'); heading.textContent=status.sourceId ? `${status.sourceId} · ${status.project}` : `Archived source ${id.slice(0,16)}`; section.append(heading);
+        if (focusHeading && section.isConnected && !select('#sources-view').hidden) {
+          heading.tabIndex = -1;
+          heading.focus();
+        }
         const locationLabel=status.sourceFormat==='openai-codex-rollout-jsonl'?'Source-reported working directory':'Source-reported project';
         section.append(field('Archive id',id),field('Source format',status.sourceFormat),field(locationLabel,status.project),field('Source declares synthetic',status.synthetic),field('Ingestion status',status.status),field('Workflow status',status.workflow.status));
         const original=document.createElement('a'); original.href=`/api/sources/${id}/original`; original.textContent='Download preserved original'; section.append(original);
@@ -116,6 +428,7 @@
         const [candidates,handoff]=await Promise.all([
           request(`/api/sources/${id}/candidates`), request(`/api/sources/${id}/handoff`)
         ]);
+        if (!section.isConnected) return;
         const h=document.createElement('h2'); h.textContent='Proposed handoff'; detail.append(h);
         const handoffCard=document.createElement('article'); handoffCard.append(field('Acceptance',handoff.acceptanceState),field('Scope',handoff.scope),field('Uncertainty',handoff.uncertainty));
         handoffCard.append(field('Mail delivery evidence',handoff.mail.deliveryEvidence.length),field('Mail receipt evidence',handoff.mail.receiptEvidence.length),field('Acknowledgment evidence',handoff.mail.acknowledgmentEvidence.length),field('Accepted ownership',handoff.mail.ownershipAccepted));
@@ -136,7 +449,15 @@
       if (item.reportedTestPassed !== null && item.reportedTestPassed !== undefined) card.append(field('Reported test result',item.reportedTestPassed ? 'passed' : 'failed'));
       if (item.revision) card.append(field('Source revision',item.revision));
       if (item.messageId) card.append(field('Mail message',item.messageId));
-      const evidence=document.createElement('a'); evidence.href=item.evidenceLink; evidence.target='_blank'; evidence.rel='noreferrer'; evidence.textContent=`Open source evidence (${item.evidenceRecordIds.join(', ')})`; card.append(evidence);
+      const evidenceUrl = URL.canParse(item.evidenceLink, location.origin)
+        ? new URL(item.evidenceLink, location.origin) : null;
+      if (evidenceUrl?.origin === location.origin && evidenceUrl.pathname.startsWith('/api/sources/')) {
+        const evidence = node('a', `Open source evidence (${item.evidenceRecordIds.join(', ')})`);
+        evidence.href = evidenceUrl.href;
+        evidence.target = '_blank';
+        evidence.rel = 'noreferrer';
+        card.append(evidence);
+      }
       if (item.supersededByCandidateIds?.length) card.append(field('Superseded by',item.supersededByCandidateIds.join(', ')));
       if (item.supersedesCandidateIds?.length) card.append(field('Supersedes',item.supersedesCandidateIds.join(', ')));
       if (canReview && item.reviewDecision==='Pending') {
@@ -151,45 +472,80 @@
       try {
         const result=await request('/api/candidates/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidateId:id,decision,reviewer:'local-reviewer'})});
         if (result.reviewPersisted) {
-          uploadMessage.textContent='This review decision was already saved.';
+          reviewMessage.textContent='This review decision was already saved.';
           await refresh(); await showSource(result.candidate.archiveId);
           return;
         }
 
-        uploadMessage.textContent='Review queued for durable processing…';
+        reviewMessage.textContent='Review queued for durable processing…';
         for (let attempt=0; attempt<12; attempt++) {
           await new Promise(resolve=>setTimeout(resolve,500));
           try {
-            const candidates=await request(`/api/sources/${result.archiveId}/candidates`);
+            const candidates=await request(`/api/sources/${encodeURIComponent(result.archiveId)}/candidates`);
             const current=candidates.find(candidate=>candidate.id===result.candidateId);
             if (current && current.reviewDecision===decision) {
-              uploadMessage.textContent=`Review ${decision.toLowerCase()} and saved.`;
+              reviewMessage.textContent=`Review ${decision.toLowerCase()} and saved.`;
               await refresh(); await showSource(result.archiveId);
               return;
             }
             if (current && current.reviewDecision!=='Pending') {
-              uploadMessage.textContent=`Review conflict: this candidate was ${current.reviewDecision.toLowerCase()} before the queued decision was applied.`;
+              reviewMessage.textContent=`Review conflict: this candidate was ${current.reviewDecision.toLowerCase()} before the queued decision was applied.`;
               await refresh(); await showSource(result.archiveId);
               return;
             }
           } catch { /* A temporary read failure does not change the queued decision. */ }
         }
 
-        uploadMessage.textContent='Review is still queued; the persisted decision is not visible yet. Refresh this source to check again.';
+        reviewMessage.textContent='Review is still queued; the persisted decision is not visible yet. Refresh this source to check again.';
         await refresh(); await showSource(result.archiveId);
-      } catch (error) { button.disabled=false; uploadMessage.textContent=`Review failed: ${error.message}`; }
+      } catch (error) { button.disabled=false; reviewMessage.textContent=`Review failed: ${error.message}`; }
     }
-    document.querySelector('#upload').addEventListener('submit',async event=>{
-      event.preventDefault(); const button=event.currentTarget.querySelector('button'); button.disabled=true; uploadMessage.textContent='Archiving source…';
-      try { const {token}=await request('/api/antiforgery'); const result=await request('/api/imports',{method:'POST',headers:{'RequestVerificationToken':token},body:new FormData(event.currentTarget)}); uploadMessage.textContent=`Archived ${result.archiveId}; workflow ${result.workflowStatus}. Original bytes preserved.`; event.currentTarget.reset(); await refresh(); await showSource(result.archiveId); }
-      catch(error) { uploadMessage.textContent=`Import request ended with: ${error.message}. The response includes an archive id when archiving succeeded; refresh to inspect it.`; await refresh(); }
-      finally { button.disabled=false; }
+    const navigation = document.querySelectorAll('.navigation button');
+    function showView(id) {
+      for (const button of navigation) {
+        const panel = button.getAttribute('aria-controls');
+        button.setAttribute('aria-pressed', String(panel === id));
+        document.getElementById(panel).hidden = panel !== id;
+      }
+      if (id === 'sources-view' && !sourcesLoaded) refresh();
+    }
+    for (const button of navigation) button.onclick = () => showView(button.getAttribute('aria-controls'));
+
+    select('#upload').addEventListener('submit', async event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const button = form.querySelector('button');
+      button.disabled = true;
+      uploadMessage.textContent = 'Archiving source…';
+      try {
+        const { token } = await request('/api/antiforgery');
+        const result = await request('/api/imports', {
+          method: 'POST', headers: { RequestVerificationToken: token }, body: new FormData(form)
+        });
+        uploadMessage.textContent = `Archived ${result.archiveId}.`;
+        reviewMessage.textContent = `Source archived and original bytes preserved. Workflow ${result.workflowStatus}.`;
+        form.reset();
+        const refreshed = refresh();
+        showView('sources-view');
+        await showSource(result.archiveId, true);
+        await refreshed;
+      } catch (error) {
+        uploadMessage.textContent = `Import request ended with: ${error.message}. Check Sources & review for archived sources.`;
+        if (sourcesLoaded) await refresh();
+      } finally {
+        button.disabled = false;
+      }
     });
-    document.querySelector('#memory-scope').addEventListener('submit',async event=>{
-      event.preventDefault(); await showMemories(document.querySelector('#memory-project').value.trim());
-    });
-    document.querySelector('#refresh').onclick=refresh;
-    refresh();
+    memoryForm.addEventListener('submit', event => { event.preventDefault(); applyFilters(); });
+    for (const filter of memoryForm.querySelectorAll('select')) filter.onchange = applyFilters;
+    select('#reset-memory').onclick = () => { memoryForm.reset(); applyFilters(); };
+    select('#all-scopes').onclick = () => chooseScope('');
+    select('#next-memory').onclick = () => loadMemories(offset + pageSize, true);
+    select('#previous-memory').onclick = () => loadMemories(offset - pageSize, true);
+    select('#refresh-memory').onclick = () => { loadOverview(); loadMemories(offset); };
+    select('#refresh').onclick = refresh;
+    loadOverview();
+    applyFilters();
   </script>
 </body>
 </html>

@@ -26,6 +26,7 @@ public static class WorkbenchPersistenceExtensions
 
         services.AddScoped<WorkbenchRepository>();
         services.AddScoped<AgentMemoryRepository>();
+        services.AddScoped<MemoryInspection>();
         services.AddScoped<AcceptedWorkRepository>();
         return services;
     }
