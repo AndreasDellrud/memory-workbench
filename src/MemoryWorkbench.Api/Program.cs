@@ -125,7 +125,7 @@ app.MapGet("/api/context", async (
 
     var result = await reader.ReadAsync(rawScope, CompanionAccess.Grant(httpContext), cancellationToken);
     if (result.Context is { } context)
-        reader.RecordSuccess(context);
+        reader.RecordSuccess(context, RetrievalChannel.Rest);
     return result.StatusCode switch
     {
         StatusCodes.Status200OK => Results.Bytes(result.Json!, "application/json"),

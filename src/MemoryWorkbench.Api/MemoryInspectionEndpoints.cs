@@ -25,6 +25,18 @@ internal static class MemoryInspectionEndpoints
         inspection.MapGet("/scopes", async (MemoryInspection reader, CancellationToken cancellationToken) =>
             Results.Ok(await reader.GetScopesAsync(cancellationToken)));
 
+        inspection.MapGet("/stats", async (HttpRequest request, MemoryInspection reader, CancellationToken cancellationToken) =>
+        {
+            if (request.Query.Any(parameter =>
+                !parameter.Key.Equals("days", StringComparison.OrdinalIgnoreCase) || parameter.Value.Count != 1))
+                return Results.BadRequest(new { error = "Supply only the optional days parameter, once." });
+
+            if (!TryReadBound(request.Query, "days", 30, 7, 90, out var days, out var error))
+                return Results.BadRequest(new { error });
+
+            return Results.Ok(await reader.GetStatisticsAsync(days, cancellationToken));
+        });
+
         inspection.MapGet("/search", async (HttpRequest request, MemoryInspection reader,
             IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json, CancellationToken cancellationToken) =>
         {

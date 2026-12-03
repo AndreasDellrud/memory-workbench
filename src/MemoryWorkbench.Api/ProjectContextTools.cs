@@ -23,7 +23,7 @@ public sealed class ProjectContextTools(
         var context = result.Context ?? throw new ArgumentException(
             result.Error ?? "An exact project or owner/personal scope is required.",
             nameof(project));
-        reader.RecordSuccess(context);
+        reader.RecordSuccess(context, RetrievalChannel.Mcp);
         return context;
     }
 

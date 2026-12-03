@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using MemoryWorkbench.Persistence;
 using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
@@ -46,7 +47,7 @@ public sealed class CompanionContextTools(ProjectContextReader reader, IHttpCont
             if (JsonSerializer.SerializeToUtf8Bytes(envelope, McpJsonUtilities.DefaultOptions).Length > CompanionAccess.MaximumContextBytes - 1024)
                 return Failure(413);
 
-            reader.RecordSuccess(result.Context!);
+            reader.RecordSuccess(result.Context!, RetrievalChannel.Mcp);
             return response;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }

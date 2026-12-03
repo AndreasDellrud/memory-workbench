@@ -8,17 +8,17 @@ public sealed class RetrievalStatisticsWorker(
     RetrievalStatisticsWriter writer,
     ILogger<RetrievalStatisticsWorker> logger) : BackgroundService
 {
-    private sealed record Read(string Scope, bool Abstained, string[] MemoryIds, DateTimeOffset AtUtc);
+    private sealed record Read(string Scope, bool Abstained, string[] MemoryIds, RetrievalChannel Channel, DateTimeOffset AtUtc);
 
     private readonly Channel<Read> _reads = Channel.CreateBounded<Read>(new BoundedChannelOptions(256)
     {
         SingleReader = true
     });
 
-    public void Enqueue(ProjectKnowledgeContext context)
+    public void Enqueue(ProjectKnowledgeContext context, RetrievalChannel channel)
     {
         var read = new Read(context.Project, context.Abstained,
-            context.Memories.Select(memory => memory.Id).ToArray(), DateTimeOffset.UtcNow);
+            context.Memories.Select(memory => memory.Id).ToArray(), channel, DateTimeOffset.UtcNow);
         if (!_reads.Writer.TryWrite(read))
             logger.LogWarning("Retrieval statistics queue is full or closed. A context read was not recorded.");
     }
@@ -31,7 +31,7 @@ public sealed class RetrievalStatisticsWorker(
             timeout.CancelAfter(TimeSpan.FromSeconds(5));
             try
             {
-                await writer.RecordAsync(read.Scope, read.Abstained, read.MemoryIds, read.AtUtc, timeout.Token);
+                await writer.RecordAsync(read.Scope, read.Abstained, read.MemoryIds, read.Channel, read.AtUtc, timeout.Token);
             }
             catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {

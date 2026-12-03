@@ -1,6 +1,7 @@
 using Marten;
 using Marten.Linq.MatchesSql;
 using MemoryWorkbench.Core;
+using Npgsql;
 
 namespace MemoryWorkbench.Persistence;
 
@@ -20,7 +21,9 @@ public sealed record MemoryScopeSummary(
     long RetrievalCount = 0,
     long HitCount = 0,
     long AbstentionCount = 0,
-    DateTimeOffset? LastRetrievedAtUtc = null);
+    DateTimeOffset? LastRetrievedAtUtc = null,
+    long RestCount = 0,
+    long McpCount = 0);
 
 public sealed record MemoryInspectionQuery(
     string? Project,
@@ -42,7 +45,7 @@ public sealed record MemoryInspectionQuery(
 public sealed record MemoryInspectionPage(
     IReadOnlyList<AgentMemoryRecord> Items, long TotalCount, int Limit, int Offset);
 
-public sealed class MemoryInspection(IDocumentStore store)
+public sealed partial class MemoryInspection(IDocumentStore store, NpgsqlDataSource dataSource)
 {
     // Classify stored keys, including documents written before ScopeKind was serialized.
     // Submission keys are canonical. Malformed reserved keys classify as Project.
@@ -83,7 +86,8 @@ public sealed class MemoryInspection(IDocumentStore store)
                 counts.GetValueOrDefault(MemoryLifecycle.Disputed), counts.GetValueOrDefault(MemoryLifecycle.Superseded),
                 counts.GetValueOrDefault(MemoryLifecycle.Duplicate), counts.GetValueOrDefault(MemoryLifecycle.Pending),
                 counts.GetValueOrDefault(MemoryLifecycle.Excluded), group.Max(row => (DateTimeOffset?)row.Latest),
-                stats?.RetrievalCount ?? 0, stats?.HitCount ?? 0, stats?.AbstentionCount ?? 0, stats?.LastRetrievedAtUtc);
+                stats?.RetrievalCount ?? 0, stats?.HitCount ?? 0, stats?.AbstentionCount ?? 0, stats?.LastRetrievedAtUtc,
+                stats?.RestCount ?? 0, stats?.McpCount ?? 0);
         }).OrderByDescending(scope => scope.LatestSubmittedAtUtc)
             .ThenBy(scope => scope.Project, StringComparer.Ordinal)
             .ToArray();

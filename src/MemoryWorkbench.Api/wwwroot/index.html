@@ -829,6 +829,7 @@
       .inspector { width: 100%; height: auto; overflow: visible; border-left: none; border-top: 1px solid var(--border); }
     }
   </style>
+  <link rel="stylesheet" href="/statistics.css">
 </head>
 <body>
   <div class="app-shell">
@@ -848,6 +849,7 @@
 
         <nav class="nav-tabs" aria-label="Workbench navigation">
           <button type="button" class="nav-tab" aria-controls="memory-view" aria-pressed="true">Agent Memory</button>
+          <button type="button" class="nav-tab" aria-controls="statistics-view" aria-pressed="false">Statistics</button>
           <button type="button" class="nav-tab" aria-controls="sources-view" aria-pressed="false">Sources &amp; Review</button>
           <button type="button" class="nav-tab" aria-controls="import-view" aria-pressed="false">Import</button>
         </nav>
@@ -1019,7 +1021,83 @@
       </div>
     </section>
 
-    <!-- VIEW 2: SOURCES & REVIEW -->
+    <section id="statistics-view" class="view-section" aria-label="Statistics" hidden>
+      <div class="statistics-layout">
+        <header class="statistics-header">
+          <div>
+            <h1>Statistics</h1>
+            <p>Lifetime retrieval totals and current memory inventory</p>
+          </div>
+          <div class="statistics-controls">
+            <label for="statistics-days">Daily activity</label>
+            <select id="statistics-days">
+              <option value="7">7d</option>
+              <option value="14">14d</option>
+              <option value="30" selected>30d</option>
+              <option value="90">90d</option>
+            </select>
+            <button type="button" id="statistics-refresh" class="btn btn-ghost">Refresh statistics</button>
+          </div>
+        </header>
+        <p id="statistics-status" role="status" hidden></p>
+        <div id="statistics-content" class="statistics-content" hidden>
+          <dl id="statistics-metrics" class="statistics-metrics" aria-label="Headline totals"></dl>
+          <div class="statistics-charts">
+            <section class="statistics-card">
+              <h2>Daily Retrieval Activity</h2>
+              <p>Hits and abstentions by UTC date</p>
+              <div class="statistics-chart"><canvas id="statistics-daily" role="img" aria-label="Daily hits and abstentions"></canvas></div>
+              <p class="statistics-empty" hidden></p>
+            </section>
+            <section class="statistics-card">
+              <h2>Hit Rate</h2>
+              <p>Lifetime retrieval outcomes</p>
+              <div class="statistics-chart ring"><canvas id="statistics-hit" role="img" aria-label="Hits and abstentions"></canvas></div>
+              <p class="statistics-empty" hidden></p>
+            </section>
+            <section class="statistics-card">
+              <h2>Retrieval Channel</h2>
+              <p>Lifetime REST and MCP activity</p>
+              <div class="statistics-chart ring"><canvas id="statistics-channel" role="img" aria-label="Retrievals by channel"></canvas></div>
+              <p class="statistics-empty" hidden></p>
+            </section>
+          </div>
+          <section class="statistics-card">
+            <h2>Scope Activity</h2>
+            <p>Top 10 scopes by retrievals. Select a scope to inspect its memories.</p>
+            <div class="statistics-chart"><canvas id="statistics-scopes" role="img" aria-label="Top scopes by retrieval count"></canvas></div>
+            <p class="statistics-empty" hidden></p>
+            <div id="statistics-table" class="statistics-table-wrap" tabindex="0" role="region" aria-label="Scope activity table">
+              <table class="statistics-table">
+                <thead><tr>
+                  <th scope="col">Scope</th><th scope="col">Kind</th><th scope="col">Reads</th>
+                  <th scope="col">Active</th><th scope="col">Total</th><th scope="col">Hits</th>
+                  <th scope="col">Abstentions</th><th scope="col">REST</th><th scope="col">MCP</th>
+                  <th scope="col">Last retrieved</th>
+                </tr></thead>
+                <tbody id="statistics-scope-rows"></tbody>
+              </table>
+            </div>
+            <p id="statistics-no-scopes" class="statistics-empty" hidden>No scopes stored yet.</p>
+          </section>
+          <div class="statistics-pair">
+            <section class="statistics-card">
+              <h2>Hot Memories</h2>
+              <p>Most-retrieved active memories</p>
+              <ul id="statistics-hot-memories" class="statistics-memories"></ul>
+              <p class="statistics-empty" hidden>No active memories have been retrieved yet.</p>
+            </section>
+            <section class="statistics-card">
+              <h2>Cold Memories</h2>
+              <p id="statistics-cold-count"></p>
+              <ul id="statistics-cold-memories" class="statistics-memories"></ul>
+              <p class="statistics-empty" hidden>No cold memories to show.</p>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="sources-view" class="view-section" aria-label="Sources and Review" hidden>
       <section class="kpi-strip" aria-label="Source ingestion metrics">
         <div class="kpi-grid kpi-grid-4">
@@ -1265,6 +1343,8 @@
     </form>
   </dialog>
 
+  <script src="/vendor/chart.umd.min.js"></script>
+  <script src="/statistics.js"></script>
   <script>
     (() => {
       const $ = sel => document.querySelector(sel);
@@ -2462,13 +2542,36 @@
       });
 
       /* ---------------- NAVIGATION & FILTER WIRING ---------------- */
+      const statistics = createStatisticsDashboard({
+        request, el, formatNumber: value => numFmt.format(value), formatTime: formatExactTime, shortScopeName,
+        openScope(scope) {
+          showView('memory-view');
+          clearTimeout(searchDebounce);
+          Object.assign(state.query, { q: '', project: scope, scopeKind: '', lifecycle: '', kind: '', verification: '' });
+          state.activeChip = 'all';
+          $('#memory-search').value = '';
+          $('#exact-scope-input').value = scope;
+          $('#filter-kind').value = '';
+          $('#filter-verification').value = '';
+          syncChips();
+          renderScopes();
+          loadMemories(0, true);
+        },
+        openMemory(id) {
+          showView('memory-view');
+          inspectMemoryById(id);
+        }
+      });
+
       function showView(id) {
+        if (state.view === 'statistics-view' && id !== state.view) statistics.hide();
         state.view = id;
         for (const tab of $$('.nav-tab')) {
           const target = tab.getAttribute('aria-controls');
           tab.setAttribute('aria-pressed', String(target === id));
           document.getElementById(target).hidden = target !== id;
         }
+        if (id === 'statistics-view') statistics.load();
         if ((id === 'sources-view' || id === 'import-view') && !state.sourcesLoaded) {
           loadSources();
         }
@@ -2480,6 +2583,10 @@
 
       $('#refresh-all').onclick = () => {
         loadHealth();
+        if (state.view === 'statistics-view') {
+          statistics.load();
+          return;
+        }
         loadSources();
         if (state.view === 'memory-view') {
           loadOverview();

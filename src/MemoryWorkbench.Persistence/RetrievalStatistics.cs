@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Marten;
@@ -11,35 +12,50 @@ public sealed record RetrievalStatistics(
     long RetrievalCount,
     long HitCount,
     long AbstentionCount,
-    DateTimeOffset LastRetrievedAtUtc)
+    DateTimeOffset LastRetrievedAtUtc,
+    long RestCount = 0,
+    long McpCount = 0)
 {
-    private const string MemoryPrefix = "memory:";
+    internal const string MemoryPrefix = "memory:";
+    internal const string DailyPrefix = "daily:";
+    internal static string DailyKey(DateOnly date) => DailyPrefix + date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     internal static string MemoryKey(string memoryId) => MemoryPrefix + memoryId;
     internal string GetMemoryId() => Id[MemoryPrefix.Length..];
+}
+
+public enum RetrievalChannel
+{
+    Rest,
+    Mcp
 }
 
 public sealed class RetrievalStatisticsWriter(IDocumentStore store, NpgsqlDataSource dataSource)
 {
     public async Task RecordAsync(
-        string scope, bool abstained, string[] memoryIds, DateTimeOffset retrievedAtUtc, CancellationToken cancellationToken)
+        string scope, bool abstained, string[] memoryIds, RetrievalChannel channel,
+        DateTimeOffset retrievedAtUtc, CancellationToken cancellationToken)
     {
         await store.Storage.Database.EnsureStorageExistsAsync(typeof(RetrievalStatistics), cancellationToken);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
         using var identifiers = new NpgsqlCommandBuilder();
         var schema = identifiers.QuoteIdentifier(store.Options.DatabaseSchemaName);
         var scopeId = "scope:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(scope)));
-        var ids = memoryIds.Select(RetrievalStatistics.MemoryKey).Prepend(scopeId).ToArray();
+        retrievedAtUtc = retrievedAtUtc.ToUniversalTime();
+        var dailyId = RetrievalStatistics.DailyKey(DateOnly.FromDateTime(retrievedAtUtc.UtcDateTime));
+        var ids = memoryIds.Select(RetrievalStatistics.MemoryKey).Prepend(scopeId).Prepend(dailyId).ToArray();
 
         await using var command = connection.CreateCommand();
-        // One atomic increment for the scope and each returned memory, ordered consistently across writers.
+        // One atomic increment for the day, scope, and each returned memory, ordered consistently across writers.
         command.CommandText = $"""
             insert into {schema}.mt_doc_retrievalstatistics as stats (id, data)
             select id, jsonb_build_object(
                 'Id', id,
                 'Scope', case when id = @scope_id then @scope end,
                 'RetrievalCount', 1,
-                'HitCount', case when id = @scope_id and not @abstained then 1 else 0 end,
-                'AbstentionCount', case when id = @scope_id and @abstained then 1 else 0 end,
+                'HitCount', case when id in (@scope_id, @daily_id) and not @abstained then 1 else 0 end,
+                'AbstentionCount', case when id in (@scope_id, @daily_id) and @abstained then 1 else 0 end,
+                'RestCount', case when id in (@scope_id, @daily_id) and @rest then 1 else 0 end,
+                'McpCount', case when id in (@scope_id, @daily_id) and @mcp then 1 else 0 end,
                 'LastRetrievedAtUtc', @retrieved_at)
             from (select distinct unnest(@ids) as id) as keys
             order by id
@@ -47,9 +63,14 @@ public sealed class RetrievalStatisticsWriter(IDocumentStore store, NpgsqlDataSo
                 'RetrievalCount', (stats.data ->> 'RetrievalCount')::bigint + 1,
                 'HitCount', (stats.data ->> 'HitCount')::bigint + (excluded.data ->> 'HitCount')::bigint,
                 'AbstentionCount', (stats.data ->> 'AbstentionCount')::bigint + (excluded.data ->> 'AbstentionCount')::bigint,
+                'RestCount', coalesce((stats.data ->> 'RestCount')::bigint, 0) + (excluded.data ->> 'RestCount')::bigint,
+                'McpCount', coalesce((stats.data ->> 'McpCount')::bigint, 0) + (excluded.data ->> 'McpCount')::bigint,
                 'LastRetrievedAtUtc', greatest((stats.data ->> 'LastRetrievedAtUtc')::timestamptz, @retrieved_at))
             """;
         command.Parameters.AddWithValue("scope_id", scopeId);
+        command.Parameters.AddWithValue("daily_id", dailyId);
+        command.Parameters.AddWithValue("rest", channel == RetrievalChannel.Rest);
+        command.Parameters.AddWithValue("mcp", channel == RetrievalChannel.Mcp);
         command.Parameters.AddWithValue("scope", scope);
         command.Parameters.AddWithValue("abstained", abstained);
         command.Parameters.AddWithValue("retrieved_at", retrievedAtUtc);

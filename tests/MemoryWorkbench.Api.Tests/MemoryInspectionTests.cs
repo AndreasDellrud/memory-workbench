@@ -38,6 +38,86 @@ public sealed partial class CompanionAccessTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("days=6")]
+    [InlineData("days=91")]
+    [InlineData("days=7.5")]
+    [InlineData("days=")]
+    [InlineData("days=7&days=14")]
+    [InlineData("window=30")]
+    public async Task Statistics_reject_invalid_windows_before_reading_the_store(string query)
+    {
+        await using var app = new StandaloneApp();
+        using var client = app.CreateClient();
+        using var response = await client.GetAsync("/api/memory/stats?" + query);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.True(response.Headers.CacheControl!.NoStore);
+    }
+
+    [PostgreSqlFact]
+    public async Task Statistics_roll_up_utc_days_and_increment_legacy_rows()
+    {
+        await using var app = new StandaloneApp();
+        using var client = app.CreateClient();
+        using var services = app.Services.CreateScope();
+        var store = services.ServiceProvider.GetRequiredService<IDocumentStore>();
+        var writer = services.ServiceProvider.GetRequiredService<RetrievalStatisticsWriter>();
+        var dataSource = services.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
+        var scope = "stats-legacy-" + Guid.NewGuid().ToString("N");
+        var scopeId = "scope:" + Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(scope)));
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-6);
+        var atUtc = new DateTimeOffset(date.ToDateTime(new TimeOnly(23, 30)), TimeSpan.Zero);
+
+        await store.Storage.Database.EnsureStorageExistsAsync(typeof(RetrievalStatistics));
+        await using (var seed = dataSource.CreateCommand("""
+            insert into memory_workbench.mt_doc_retrievalstatistics (id, data)
+            values (@id, jsonb_build_object('Id', @id, 'Scope', @scope, 'RetrievalCount', 4,
+                'HitCount', 3, 'AbstentionCount', 1, 'LastRetrievedAtUtc', @at))
+            """))
+        {
+            seed.Parameters.AddWithValue("id", scopeId);
+            seed.Parameters.AddWithValue("scope", scope);
+            seed.Parameters.AddWithValue("at", atUtc.AddDays(-1));
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        await using (var query = store.QuerySession())
+        {
+            var legacy = (await query.LoadAsync<RetrievalStatistics>(scopeId))!;
+            Assert.Equal(0, legacy.RestCount);
+            Assert.Equal(0, legacy.McpCount);
+        }
+
+        var memoryId = "stats-" + Guid.NewGuid().ToString("N");
+        await Task.WhenAll(
+            writer.RecordAsync(scope, false, [memoryId, memoryId], RetrievalChannel.Rest,
+                atUtc.ToOffset(TimeSpan.FromHours(2)), default),
+            writer.RecordAsync(scope, true, [], RetrievalChannel.Mcp, atUtc.AddMinutes(-1), default));
+
+        await using (var query = store.QuerySession())
+        {
+            var memory = (await query.LoadAsync<RetrievalStatistics>("memory:" + memoryId))!;
+            Assert.Equal(1, memory.RetrievalCount);
+            Assert.Equal(atUtc, memory.LastRetrievedAtUtc);
+        }
+
+        using var response = await client.GetAsync("/api/memory/stats?days=7");
+        response.EnsureSuccessStatusCode();
+        Assert.True(response.Headers.CacheControl!.NoStore);
+        var statistics = (await response.Content.ReadFromJsonAsync<MemoryStatistics>(Json))!;
+        Assert.Equal(Enumerable.Range(0, 7).Select(date.AddDays), statistics.Daily.Select(day => day.Date));
+        Assert.Equal(new DailyRetrievalStatistics(date, 2, 1, 1, 1, 1), statistics.Daily[0]);
+        Assert.Equal(new DailyRetrievalStatistics(date.AddDays(1), 0, 0, 0, 0, 0), statistics.Daily[1]);
+        var activity = Assert.Single(statistics.Scopes, row => row.Scope == scope);
+        Assert.Equal(new ScopeActivity(scope, MemoryScopeKind.Project, 0, 0, 6, 4, 2, 1, 1, atUtc), activity);
+
+        var defaultWindow = (await client.GetFromJsonAsync<MemoryStatistics>("/api/memory/stats", Json))!;
+        Assert.Equal(30, defaultWindow.Daily.Count);
+        var maximumWindow = (await client.GetFromJsonAsync<MemoryStatistics>("/api/memory/stats?days=90", Json))!;
+        Assert.Equal(90, maximumWindow.Daily.Count);
+    }
+
     [Fact]
     public async Task Inspection_rejects_oversized_search()
     {
@@ -48,6 +128,7 @@ public sealed partial class CompanionAccessTests
     }
 
     [Theory]
+    [InlineData("/api/memory/stats")]
     [InlineData("/api/memory/scopes")]
     [InlineData("/api/memory/search")]
     public async Task Inspection_routes_are_blocked_for_restricted_companions(string route)
@@ -83,6 +164,7 @@ public sealed partial class CompanionAccessTests
         var pending = Record(project, "pending", MemoryLifecycle.Pending, 6);
         var conversation = Record(project, "conversation", MemoryLifecycle.Excluded, 7) with { Kind = AgentMemoryKind.Conversation };
         conversation = conversation with { SubmittedAtUtc = conversation.SubmittedAtUtc.ToOffset(TimeSpan.FromHours(-8)) };
+        var cold = Record(project, "cold", MemoryLifecycle.Active, 10) with { Text = new string('x', 200) };
         var ownerActive = Record(owner, "owner", MemoryLifecycle.Active, 8);
         var otherActive = Record(other, "other", MemoryLifecycle.Active, 9);
         var tied = Record(other, "tie", MemoryLifecycle.Duplicate, 9);
@@ -190,6 +272,24 @@ public sealed partial class CompanionAccessTests
         var detail = await client.GetFromJsonAsync<JsonElement>("/api/memory/" + active.Id);
         Assert.Equal(9, detail.GetProperty("retrievalCount").GetInt64());
         Assert.Equal(projectReads.LastRetrievedAtUtc, detail.GetProperty("lastRetrievedAtUtc").GetDateTimeOffset());
+
+        await using (var session = store.LightweightSession())
+        {
+            session.Store(cold);
+            await session.SaveChangesAsync();
+        }
+
+        var dashboard = (await client.GetFromJsonAsync<MemoryStatistics>("/api/memory/stats?days=14", Json))!;
+        Assert.Equal(9, Assert.Single(dashboard.Scopes, row => row.Scope == project).RestCount);
+        Assert.Equal(1, Assert.Single(dashboard.Scopes, row => row.Scope == owner).McpCount);
+        Assert.Equal(1, reads.RestCount);
+        Assert.Equal(1, reads.McpCount);
+        Assert.Equal(9, Assert.Single(dashboard.HotMemories, row => row.Id == active.Id).RetrievalCount);
+        Assert.Equal(new string('x', 179) + "…", Assert.Single(dashboard.ColdMemories, row => row.Id == cold.Id).TextSnippet);
+        Assert.True(dashboard.NeverRetrievedActiveCount >= dashboard.ColdMemories.Count);
+        Assert.Equal(dashboard.Scopes.Sum(row => row.RetrievalCount), dashboard.TotalRetrievals);
+        Assert.Equal(dashboard.Scopes.OrderByDescending(row => row.RetrievalCount).ThenByDescending(row => row.ActiveCount),
+            dashboard.Scopes);
 
         var failingScope = "fail-stats-" + key;
         var constraint = "fail_stats_" + key;

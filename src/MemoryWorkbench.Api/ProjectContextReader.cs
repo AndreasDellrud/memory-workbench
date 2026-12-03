@@ -19,7 +19,8 @@ public sealed class ProjectContextReader(
     RetrievalStatisticsWorker statistics,
     IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> jsonOptions)
 {
-    internal void RecordSuccess(ProjectKnowledgeContext context) => statistics.Enqueue(context);
+    internal void RecordSuccess(ProjectKnowledgeContext context, RetrievalChannel channel) =>
+        statistics.Enqueue(context, channel);
 
     public Task<ProjectContextReadResult> ReadAsync(
         string? project,
