@@ -119,6 +119,10 @@ public sealed class BackupRestoreTests
             Assert.Contains(context.Memories, record => record.Authority == MemoryAuthority.OwnerCorrection);
             Assert.Contains(context.Memories, record => record.Authority == MemoryAuthority.AgentCorrection);
             Assert.DoesNotContain(context.Memories, record => record.SubmissionId == "pending");
+            var pendingJobId = AcceptedMaintenanceRequest.RequestId(
+                AgentMemoryFactory.MemoryId("backup-fixture", "pending"), AcceptedMaintenanceRequest.InitialAttemptId);
+            await using var query = restored.QuerySession();
+            Assert.NotNull(await query.LoadAsync<DurableJob>(pendingJobId));
             Assert.Equal(2, (await memory.GetMaintenanceRunsAsync("backup-fixture", default)).Count);
             Assert.Single(await memory.GetVerificationAssessmentsAsync(correctedId, default));
             Assert.NotEmpty(await memory.GetHistoryAsync(correctedId, default));

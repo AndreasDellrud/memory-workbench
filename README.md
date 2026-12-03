@@ -23,8 +23,10 @@ The implementation is an experimental vertical slice for agent-submitted,
 evidence-linked observations and scoped successor retrieval. Submissions use a
 stable caller id, exact project scope, actor, evidence locator and uncertainty.
 The same id and payload is idempotent; changing the payload under an existing id
-is an explicit conflict. A durable Dapr workflow runs bounded Curator and
-Verifier roles over the single Marten/PostgreSQL store. The current role logic is
+is an explicit conflict. The API commits each observation and its maintenance
+job together in Marten/PostgreSQL. Its background worker runs the bounded
+Curator and then Verifier, reusing committed phase results after a restart.
+The current role logic is
 deterministic and fixture-testable: it reconciles exact duplicates, corrections,
 conversation and explicit expiry without making provider calls. Caller-reported
 verification signals are retained but cannot promote or refute a claim. This is
@@ -57,12 +59,10 @@ original as `original.bin` plus a manifest with source metadata, ingestion state
 candidates and review history. Delete through `DELETE /api/sources/{archiveId}`
 with JSON `{ "confirmSha256": "<archive id>" }`. Deletion removes the original
 and its catalogue records but retains a content-addressed tombstone without source
-text; re-importing the same content returns `410 Gone` instead of allowing retained
-workflow state to recreate it. Deletion is refused until both the catalogue and
-the Dapr workflow are terminal, then purges the retained workflow history. If
-that purge is temporarily unavailable, the API reports that catalogue deletion
-succeeded and asks the caller to repeat the same idempotent request. Active
-imports cannot be deleted.
+text. Re-importing the same content returns `410 Gone`. A source becomes
+eligible for deletion when it reaches `Reviewed` or `Failed`. The deletion
+transaction removes the catalogue records and makes accepted review requests
+obsolete, so a replay cannot recreate the source.
 These are local operational endpoints and do not yet establish an authenticated
 owner boundary. The exact-hash confirmation prevents accidental source mismatch;
 it is not authorization. Keep the development API on loopback and do not expose
@@ -100,45 +100,46 @@ acceptance; protected deployment remains unproven.
 
 Requirements: Docker, OpenSSL, and a .NET 11 SDK satisfying `global.json`
 (11.0.100 with same-feature-band patch roll-forward). The repository script uses
-the mise-managed SDK when `mise` is installed and starts the pinned local
-Dapr CLI/runtime when needed:
+the mise-managed SDK when `mise` is installed.
 
 ```bash
 ./scripts/run-local.sh
 ```
 
-The AppHost enables API and worker metrics to the shared local OTLP/HTTP receiver
+The AppHost enables HTTP and background maintenance metrics to the shared local OTLP/HTTP receiver
 at `http://127.0.0.1:4318/v1/metrics`. Set `Metrics__Enabled=false` to disable
 export or `Metrics__Endpoint` to override the complete metrics URL. See
-[API and worker metrics](docs/metrics.md) for instruments, privacy boundaries and
+[API and maintenance metrics](docs/metrics.md) for instruments, privacy boundaries and
 validation evidence.
 
 Open the Aspire dashboard URL printed by the AppHost. The API and review UI are
 available at the `api` resource endpoint. Import `fixtures/session-example.json`
-or an explicitly selected Codex rollout export through the UI. Aspire runs
-PostgreSQL, the API, and worker; Dapr Workflow owns the durable ingestion/review
-wait; Marten stores immutable source bytes, source status, candidates, and review
-history. Dapr's local Redis from `dapr init` stores workflow state. Wolverine is
-optional and is not included in this slice.
+or an explicitly selected Codex rollout export through the UI. Aspire starts
+PostgreSQL and one Memory Workbench API process. The API stores original source
+bytes, ingestion progress, review receipts, and background jobs in PostgreSQL.
+A source waiting for a review stays in `AwaitingReview` until a decision is
+submitted. It holds no worker slot or database lock. `GET /health` returns 503
+until the background worker reaches the queue and when its queue checks fail.
 
 The MCP endpoint uses the official C# SDK in stateless Streamable HTTP mode. It
 exposes exact-scope retrieval and one narrow observation-submission tool. MCP has
 no import, owner-correction, execution or permission-granting tool.
 
-`./scripts/setup-local.sh` prepares local tool downloads. PostgreSQL catalogue
-data uses the named `memory-workbench-postgres-data` volume and the AppHost's
-project-scoped user secret, so ordinary AppHost stops preserve the catalogue.
-Do not remove that volume to recover a workflow. Dapr system containers started
-during validation are left running. Stop the AppHost with Ctrl+C when done.
-For the committed-data-only database artifact and isolated inspection restore,
-see [the local backup and restore guide](docs/backup-restore.md); it does not
-recover Dapr workflow state or resume application work. Its `toolRevision` gate
-identifies the backup-tool checkout and does not establish running application
-or database schema compatibility.
-For bounded reconciliation and redispatch of durably captured review and
-maintenance requests, see [accepted-work recovery](docs/accepted-work-recovery.md).
-Its result distinguishes queued dispatch from applied database effects and leaves
-legacy coverage unestablished.
+PostgreSQL data uses the named `memory-workbench-postgres-data` volume and the
+AppHost's project-scoped user secret. Stopping the AppHost preserves the
+catalogue and pending jobs. Stop it with Ctrl+C. For an isolated local run,
+supply a temporary `Disposable__PostgresPassword` and use
+`./scripts/run-local.sh --disposable`.
+
+For database snapshots that include pending jobs, see
+[backup and inspection restore](docs/backup-restore.md). For restart behavior,
+migration from the previous runtime, and bounded operational reconciliation,
+see [accepted-work recovery](docs/accepted-work-recovery.md).
+
+The live installer runs one `memory-workbench-api.service` and the existing
+dedicated PostgreSQL container on port 5518. On upgrade it stops and disables
+the legacy `memory-workbench-worker.service` and preserves its files and data.
+Installation and live service changes require operator action.
 
 ## Validate
 

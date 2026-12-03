@@ -5,7 +5,6 @@
     <Project Path="src/MemoryWorkbench.Core/MemoryWorkbench.Core.csproj" />
     <Project Path="src/MemoryWorkbench.Persistence/MemoryWorkbench.Persistence.csproj" />
     <Project Path="src/MemoryWorkbench.Telemetry/MemoryWorkbench.Telemetry.csproj" />
-    <Project Path="src/MemoryWorkbench.Worker/MemoryWorkbench.Worker.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MemoryWorkbench.Api.Tests/MemoryWorkbench.Api.Tests.csproj" />

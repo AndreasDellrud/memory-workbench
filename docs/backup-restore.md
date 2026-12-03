@@ -1,11 +1,9 @@
 # Local committed-data backup and inspection restore
 
-These scripts preserve committed Memory Workbench PostgreSQL data for later
-inspection. They do not establish complete application or workflow recovery,
-start the application, resume work, or configure a deployment. The separate
-[accepted-work recovery facility](accepted-work-recovery.md) reconciles and
-redispatches durably captured requests; it does not establish legacy coverage or
-change this artifact's scope.
+These scripts preserve a committed PostgreSQL snapshot for isolated inspection.
+The catalogue and durable background jobs share this database. An inspection
+restore leaves the application stopped. See [accepted-work recovery](accepted-work-recovery.md)
+for normal restart behavior and bounded reconciliation in a running environment.
 
 ## What the artifact contains
 
@@ -30,20 +28,22 @@ that restoring a dump executes code chosen by source database superusers; only
 restore artifacts from a trusted operator/source
 ([PostgreSQL 18 `pg_restore` security warning](https://www.postgresql.org/docs/18/app-pgrestore.html)).
 
-The artifact is explicitly limited to committed PostgreSQL data. Dapr Workflow
-uses its configured state store for separate workflow inbox and history state;
-these scripts do not export or inspect that store. A committed submission can
-therefore coexist with queued, in-flight, acknowledged-but-unapplied, or
-otherwise unrecovered workflow work. Every manifest records
-`daprQueueHistoryExcluded: true`,
-`acknowledgedButUnappliedWorkMayExist: true`, and
-`workflowRecovery: "NotEstablished"`. These are fixed facts; no option can
-claim a drained queue or complete recovery. See the version-pinned
-[Dapr 1.15 workflow architecture](https://v1-15.docs.dapr.io/developing-applications/building-blocks/workflow/workflow-architecture/),
-which describes workflow inbox and history as state in the configured store.
+The snapshot includes committed job rows and their accepted requests, along
+with any phase results that had already committed. A job that was running at
+the snapshot can appear alongside a committed Curator or review result. The
+database row lock itself is transient. A compatible runtime can reclaim the
+job and reuse committed effects when normal execution resumes. The inspection
+scripts leave all restored jobs idle.
 
-No Dapr Redis/state-store data or separately held external evidence files are
-included. PostgreSQL connection credentials are not packaged, and operational
+The existing manifest format keeps `daprQueueHistoryExcluded: true`,
+`acknowledgedButUnappliedWorkMayExist: true`, and
+`workflowRecovery: "NotEstablished"`. These fields apply to the artifact
+boundary. Legacy Dapr inbox and history are outside the archive. Newly accepted
+work can still be pending in the PostgreSQL snapshot, and the tool does not
+certify recovery or a drained queue. Separately held external evidence files
+are outside the archive.
+
+PostgreSQL connection credentials are not packaged, and operational
 application/provider configuration files are not gathered. However, archived
 source bytes and excerpts are stored in the database and may themselves contain
 secrets or configuration values. The scripts do not redact or scrub database
@@ -53,8 +53,7 @@ content. The manifest marks
 `connectionCredentialsIncluded: false`; its `sourceContentWarning` is
 `"Database/source content is unredacted and may contain secrets."` The backup
 reads the selected PostgreSQL database without changing it.
-The scripts do not access shared Redis, stop the product, start an application,
-or resume accepted work. A backup predates later corrections and deletions:
+A backup predates later corrections and deletions:
 only tombstones already committed at backup time are preserved.
 Restoring an older artifact will not reproduce later corrections, deletions,
 or tombstones.
@@ -98,8 +97,7 @@ export PGPASSFILE=/path/to/already-provisioned/private-pgpass
 
 Use values for a database you are authorized to read. A successful command
 means the database archive and manifest were written; it does not mean workflow
-queues are drained, pending work is recoverable, or an application is ready to
-resume.
+queues are drained or an application has been validated for activation.
 
 ## Restore to an isolated inspection database
 
@@ -125,12 +123,11 @@ unset PGDATABASE
 ./scripts/restore-local.sh /private/path/to/mwb-backup-YYYYMMDD mwb_inspect_example_20261115
 ```
 
-The script never starts Memory Workbench or Dapr. A failed restore may leave a
+The script leaves Memory Workbench stopped. A failed restore may leave a
 newly created empty inspection database; the transactional restore prevents a
 partial set of restored objects, but the database creation itself precedes the
 restore. Inspect the result before any separately authorized cleanup. Do not
-point a running application at this database, connect it to shared Redis, or
-resume workflows from it.
+point a running application at the inspection database.
 
 ## Recovery boundary
 

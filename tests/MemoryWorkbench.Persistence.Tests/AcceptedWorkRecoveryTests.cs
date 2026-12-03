@@ -11,7 +11,7 @@ namespace MemoryWorkbench.Persistence.Tests;
 public sealed class AcceptedWorkRecoveryTests
 {
     [PostgreSqlFact]
-    public async Task Submission_and_initial_receipt_commit_together_and_duplicate_retry_has_one_identity()
+    public async Task Submission_receipt_and_outbox_commit_together_and_duplicate_retry_has_one_identity()
     {
         await using var fixture = await Fixture.CreateAsync();
         var memory = new AgentMemoryRepository(fixture.Store);
@@ -27,15 +27,21 @@ public sealed class AcceptedWorkRecoveryTests
         Assert.Equal(100, receipt.MaxItems);
         Assert.Equal(AcceptedWorkState.Pending, receipt.State);
 
-        // A failed effect insert must not leave either half of the initial acceptance.
+        await using var query = fixture.Store.QuerySession();
+        Assert.Equal(receipt.Id, Assert.Single(await query.Query<DurableJob>().ToListAsync()).Id);
+
+        // A failed outbox insert rolls back the observation, history, and receipt.
         await fixture.ExecuteAsync($"""
-            CREATE FUNCTION "{fixture.Schema}".reject_history() RETURNS trigger LANGUAGE plpgsql AS $$
-            BEGIN RAISE EXCEPTION 'synthetic history failure'; END $$;
-            CREATE TRIGGER reject_history BEFORE INSERT ON "{fixture.Schema}".mt_doc_memoryhistoryentry
-              FOR EACH ROW EXECUTE FUNCTION "{fixture.Schema}".reject_history();
+            CREATE FUNCTION "{fixture.Schema}".reject_job() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN RAISE EXCEPTION 'synthetic outbox failure'; END $$;
+            CREATE TRIGGER reject_job BEFORE INSERT ON "{fixture.Schema}".mt_doc_durablejob
+              FOR EACH ROW EXECUTE FUNCTION "{fixture.Schema}".reject_job();
             """);
         await Assert.ThrowsAnyAsync<Exception>(() => memory.SubmitAsync(Observation("rollback"), DateTimeOffset.UtcNow, default));
-        Assert.Null(await memory.GetAsync(AgentMemoryFactory.MemoryId("recovery", "rollback"), default));
+        var rolledBackId = AgentMemoryFactory.MemoryId("recovery", "rollback");
+        Assert.Null(await memory.GetAsync(rolledBackId, default));
+        Assert.Empty(await memory.GetHistoryAsync(rolledBackId, default));
+        Assert.Equal(receipt.Id, Assert.Single(await query.Query<DurableJob>().ToListAsync()).Id);
         Assert.Single((await new AcceptedWorkRepository(fixture.Store).ReadBatchAsync("recovery", 100, 0, null, default)).Maintenance);
     }
 

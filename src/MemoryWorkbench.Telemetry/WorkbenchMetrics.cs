@@ -62,7 +62,7 @@ public sealed class WorkbenchMetrics
         ("GET", "/health") => "health",
         ("GET", "/api/context") => "project_context",
         ("POST", "/api/memory/submissions") => "memory_submit",
-        ("POST", _) when request.HttpContext.GetEndpoint() is Microsoft.AspNetCore.Routing.RouteEndpoint { RoutePattern.RawText: "/internal/memory/{memoryId}/schedule" } => "maintenance_schedule",
+        ("POST", _) when request.HttpContext.GetEndpoint() is Microsoft.AspNetCore.Routing.RouteEndpoint { RoutePattern.RawText: "/api/memory/{memoryId}/maintenance" } => "maintenance_schedule",
         _ => "other"
     };
 

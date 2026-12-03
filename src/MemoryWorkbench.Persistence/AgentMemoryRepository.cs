@@ -6,7 +6,7 @@ namespace MemoryWorkbench.Persistence;
 
 public sealed class AgentMemoryRepository(IDocumentStore store)
 {
-    public async Task<(AgentMemoryRecord Memory, bool Created)> SubmitAsync(
+    public async Task<(AgentMemoryRecord Memory, bool Created, AcceptedMaintenanceRequest Maintenance)> SubmitAsync(
         AgentMemorySubmission submission,
         DateTimeOffset submittedAtUtc,
         CancellationToken cancellationToken)
@@ -21,12 +21,15 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             {
                 throw new MemorySubmissionConflictException(submission.SubmissionId);
             }
-            // Existing pre-cutover memory is not silently enrolled as accepted runtime work.
-            return (existing, false);
+            var receipt = await AcceptedWorkRepository.CaptureMaintenanceAsync(session, existing,
+                AcceptedMaintenanceRequest.InitialAttemptId, AcceptedMaintenanceRequest.DefaultMaxItems, cancellationToken);
+            await session.SaveChangesAsync(cancellationToken);
+            return (existing, false, receipt);
         }
 
         session.Insert(memory);
-        await AcceptedWorkRepository.CaptureMaintenanceAsync(session, memory, "submission", 100, cancellationToken);
+        var maintenance = await AcceptedWorkRepository.CaptureMaintenanceAsync(session, memory,
+            AcceptedMaintenanceRequest.InitialAttemptId, AcceptedMaintenanceRequest.DefaultMaxItems, cancellationToken);
         session.Insert(History(
             $"{memory.Id}:submitted",
             memory,
@@ -35,26 +38,8 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             "Submitted",
             "Evidence-linked agent submission retained pending bounded maintenance.",
             submittedAtUtc));
-        try
-        {
-            await session.SaveChangesAsync(cancellationToken);
-            return (memory, true);
-        }
-        catch (DocumentAlreadyExistsException)
-        {
-            return await ResolveConcurrentSubmissionAsync(memory, cancellationToken);
-        }
-        catch (ConcurrencyException)
-        {
-            return await ResolveConcurrentSubmissionAsync(memory, cancellationToken);
-        }
-        catch (AggregateException exception) when (
-            exception.InnerExceptions.Count > 0
-            && exception.InnerExceptions.All(inner =>
-                inner is DocumentAlreadyExistsException or ConcurrencyException))
-        {
-            return await ResolveConcurrentSubmissionAsync(memory, cancellationToken);
-        }
+        await session.SaveChangesAsync(cancellationToken);
+        return (memory, true, maintenance);
     }
 
     public async Task<AgentMemoryRecord?> GetAsync(string memoryId, CancellationToken cancellationToken)
@@ -313,20 +298,6 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         && string.Equals(left.RelatedMemoryId, right.RelatedMemoryId, StringComparison.Ordinal)
         && left.VerificationOutcome == right.VerificationOutcome
         && left.ValidUntilUtc == right.ValidUntilUtc;
-
-    private async Task<(AgentMemoryRecord Memory, bool Created)> ResolveConcurrentSubmissionAsync(
-        AgentMemoryRecord attempted,
-        CancellationToken cancellationToken)
-    {
-        await using var query = store.QuerySession();
-        var committed = await query.LoadAsync<AgentMemoryRecord>(attempted.Id, cancellationToken);
-        if (committed is not null && SameSubmission(committed, attempted))
-        {
-            return (committed, false);
-        }
-
-        throw new MemorySubmissionConflictException(attempted.SubmissionId);
-    }
 
     private static bool IsMaintenanceConflict(Exception exception) =>
         exception is ConcurrencyException or DocumentAlreadyExistsException

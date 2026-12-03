@@ -1,4 +1,4 @@
-﻿<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
+<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
@@ -8,11 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.PostgreSQL" />
-    <PackageReference Include="Aspire.Hosting.Redis" />
-    <PackageReference Include="CommunityToolkit.Aspire.Hosting.Dapr" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../MemoryWorkbench.Api/MemoryWorkbench.Api.csproj" />
-    <ProjectReference Include="../MemoryWorkbench.Worker/MemoryWorkbench.Worker.csproj" />
   </ItemGroup>
 </Project>

@@ -1,5 +1,5 @@
 using MemoryWorkbench.Core;
-using MemoryWorkbench.Worker;
+using MemoryWorkbench.Api.Jobs;
 using Xunit;
 
 namespace MemoryWorkbench.Worker.Tests;

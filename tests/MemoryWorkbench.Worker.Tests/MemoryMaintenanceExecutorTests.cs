@@ -5,7 +5,7 @@ using JasperFx;
 using Marten;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
-using MemoryWorkbench.Worker;
+using MemoryWorkbench.Api.Jobs;
 using Npgsql;
 using Xunit;
 

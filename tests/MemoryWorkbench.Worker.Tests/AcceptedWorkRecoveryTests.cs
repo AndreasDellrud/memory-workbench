@@ -2,7 +2,7 @@ using JasperFx;
 using Marten;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
-using MemoryWorkbench.Worker;
+using MemoryWorkbench.Api.Jobs;
 using Npgsql;
 using Xunit;
 
@@ -42,29 +42,88 @@ public sealed class AcceptedWorkRecoveryTests
     }
 
     [WorkerPostgreSqlFact]
-    public async Task Production_runtime_completion_classification_rechecks_effects_after_stale_pending_snapshot()
+    public async Task Locked_job_is_skipped_and_interrupted_curator_is_reused_on_next_claim()
     {
         await using var fixture = await Fixture.CreateAsync();
-        var record = (await fixture.Memories.SubmitAsync(Observation("completion-race"), DateTimeOffset.UtcNow, default)).Memory;
-        var stale = Assert.Single((await fixture.Requests.ReadBatchAsync("recovery", 100, 0, null, default)).Maintenance);
-        var validation = new AcceptedWorkRuntimeValidation(fixture.Requests);
-        var input = new MemoryMaintenanceWorkflowV2Input(record.Id, "recovery", stale.MaxItems, stale.AttemptId);
-        Assert.Equal(AcceptedWorkState.Pending, (await fixture.Requests.ReconcileMaintenanceAsync(stale.Id, default))!.State);
-        await Assert.ThrowsAsync<AcceptedWorkRuntimeConflictException>(() => validation.MaintenanceAsync(stale, input, true, default));
-        // Competing dispatcher completes after the caller's Pending read, before the
-        // production gateway's Completed classification. The old object stays Pending.
-        await fixture.ApplyAsync(stale, default);
-        Assert.Equal(AcceptedWorkState.Pending, stale.State);
-        Assert.True(await validation.MaintenanceAsync(stale, input, true, default));
-        await Assert.ThrowsAsync<AcceptedWorkRuntimeConflictException>(() => validation.MaintenanceAsync(stale, input with { MaxItems = 7 }, true, default));
+        await fixture.Memories.SubmitAsync(Observation("claim"), DateTimeOffset.UtcNow, default);
+        var receipt = Assert.Single((await fixture.Requests.ReadBatchAsync("recovery", 100, 0, null, default)).Maintenance);
+        var queue = new DurableJobQueue(fixture.Store);
+        var curatorCommitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var interrupted = new CancellationTokenSource();
+        var firstWorker = queue.ProcessNextAsync(async (job, cancellationToken) =>
+        {
+            Assert.Equal(receipt.Id, job.Id);
+            await fixture.PhaseAsync(receipt, MaintenanceRole.Curator, cancellationToken);
+            curatorCommitted.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return true;
+        }, interrupted.Token);
 
-        var (archiveId, candidateId) = await fixture.ReviewTargetAsync();
-        var review = await fixture.Requests.AcceptReviewAsync(archiveId, candidateId, ReviewDecision.Accepted, "reviewer", default);
-        await Assert.ThrowsAsync<AcceptedWorkRuntimeConflictException>(() => validation.ReviewAsync(review, archiveId, true, default));
-        await fixture.Sources.ReviewCandidateAsync(archiveId, candidateId, ReviewDecision.Accepted, "reviewer", default);
-        Assert.Equal(AcceptedWorkState.Pending, review.State);
-        Assert.True(await validation.ReviewAsync(review, archiveId, true, default));
-        await Assert.ThrowsAsync<AcceptedWorkRuntimeConflictException>(() => validation.ReviewAsync(review, "foreign-source", true, default));
+        try
+        {
+            await curatorCommitted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            using var skipTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            Assert.False(await queue.ProcessNextAsync((_, _) => throw new InvalidOperationException("Claim was duplicated."), skipTimeout.Token));
+        }
+        finally
+        {
+            await interrupted.CancelAsync();
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => firstWorker);
+
+        var curator = await fixture.Memories.GetMaintenanceRunAsync(receipt.CuratorRunId, default);
+        using var meters = new TestMeterFactory();
+        var maintenance = new MemoryMaintenanceExecutor(fixture.Memories, new MemoryMaintenancePlanner(),
+            new AuthorizedSyntheticVerificationEvidenceReader(), new MemoryWorkbench.Telemetry.WorkbenchMetrics(meters));
+        var processor = new DurableJobProcessor(fixture.Sources, fixture.Memories, fixture.Requests, maintenance,
+            new SourceParserDispatcher(), new FixtureCandidateExtractor());
+        Assert.True(await new DurableJobQueue(fixture.Store).ProcessNextAsync(async (job, cancellationToken) =>
+        {
+            await processor.ExecuteAsync(job, cancellationToken);
+            return true;
+        }, default));
+        Assert.False(await queue.ProcessNextAsync((_, _) => throw new InvalidOperationException("Completed job survived."), default));
+        Assert.Equal(AcceptedWorkState.Applied, (await fixture.Requests.ReconcileMaintenanceAsync(receipt.Id, default))!.State);
+        Assert.Equal(curator!.CompletedAtUtc, (await fixture.Memories.GetMaintenanceRunAsync(receipt.CuratorRunId, default))!.CompletedAtUtc);
+        Assert.NotNull(await fixture.Memories.GetMaintenanceRunAsync(receipt.VerifierRunId, default));
+    }
+
+    [WorkerPostgreSqlFact]
+    public async Task Backfill_restores_pending_postgres_receipts_and_archives_without_inventing_legacy_requests()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.Memories.SubmitAsync(Observation("captured"), DateTimeOffset.UtcNow, default);
+        var receipt = Assert.Single((await fixture.Requests.ReadBatchAsync("recovery", 100, 0, null, default)).Maintenance);
+        var (archive, candidate) = await fixture.ReviewTargetAsync();
+        var review = await fixture.Requests.AcceptReviewAsync(archive, candidate, ReviewDecision.Accepted, "reviewer", default);
+        const string archivedId = "pre-cutover-archive";
+        await using (var session = fixture.Store.LightweightSession())
+        {
+            session.Delete<DurableJob>(receipt.Id);
+            session.Delete<DurableJob>(review.Id);
+            session.Delete<DurableJob>($"ingestion-{archive}");
+            session.Store(AgentMemoryFactory.Create(Observation("pre-receipt"), DateTimeOffset.UtcNow));
+            session.Store(new IngestionRecord
+            {
+                Id = archivedId,
+                ArchiveId = archivedId,
+                WorkflowInstanceId = $"ingest-{archivedId}",
+                Status = IngestionStatus.Archived,
+                CreatedAtUtc = DateTimeOffset.UtcNow,
+                UpdatedAtUtc = DateTimeOffset.UtcNow
+            });
+            await session.SaveChangesAsync();
+        }
+
+        var queue = new DurableJobQueue(fixture.Store);
+        await queue.BackfillAsync(default);
+        await queue.BackfillAsync(default);
+        await using var query = fixture.Store.QuerySession();
+        var jobs = await query.Query<DurableJob>().ToListAsync();
+        Assert.Equal(3, jobs.Count);
+        Assert.Contains(jobs, job => job.Kind == DurableJobKind.Maintenance && job.TargetId == receipt.Id);
+        Assert.Contains(jobs, job => job.Kind == DurableJobKind.Review && job.TargetId == review.Id);
+        Assert.Contains(jobs, job => job.Kind == DurableJobKind.Ingestion && job.TargetId == archivedId);
     }
 
     [WorkerPostgreSqlFact]
@@ -173,6 +232,13 @@ public sealed class AcceptedWorkRecoveryTests
         { await Review(request, cancellationToken); return new("Running"); }
         public async Task<AcceptedWorkDispatch> DispatchMaintenanceAsync(AcceptedMaintenanceRequest request, CancellationToken cancellationToken)
         { await maintenance(request, cancellationToken); return new("Running"); }
+    }
+
+    private sealed class TestMeterFactory : System.Diagnostics.Metrics.IMeterFactory
+    {
+        private readonly System.Diagnostics.Metrics.Meter meter = new("durable-job-test");
+        public System.Diagnostics.Metrics.Meter Create(System.Diagnostics.Metrics.MeterOptions options) => meter;
+        public void Dispose() => meter.Dispose();
     }
 
     private sealed class Fixture(string connectionString, string schema, IDocumentStore store) : IAsyncDisposable

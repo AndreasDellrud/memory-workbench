@@ -67,10 +67,10 @@ Durable acceptance and continuation belong to Beads `mwb-ea7.12.9` and
 | Credential file reference | `~/.local/share/memory-workbench/workstation/token` |
 
 The endpoint accepts only the explicitly opted-in `get_project_context` MCP tool.
-The same grant retains existing REST submission permissions. This profile points
-Dapr at unavailable loopback port 1, so it cannot silently use shared Dapr state.
-A REST submission can persist accepted work but cannot claim maintenance completion;
-do not submit work through this read-only service profile. The read-only protocol
+The same grant retains existing REST submission permissions. An accepted REST
+submission commits its maintenance job to this profile's dedicated synthetic
+database, which the API's background worker processes. Use the profile for
+read-only MCP inspection. The read-only protocol
 is useful with an empty exact-scope abstention. Positive synthetic context was
 validated separately in the API protocol tests; installation creates no seed tool.
 
@@ -142,7 +142,7 @@ is process readiness, not proof of a valid authenticated context read.
 Status prints revision and unit/container states, with no environment or log dump.
 After the first successful start, API process failure restarts through the user
 unit. A stopped or failed database is not complete application recovery; no accepted
-Dapr queue/history recovery is established. The database remains separately owned.
+application recovery from the snapshot is certified. The database remains separately owned.
 
 For a controlled service restart, use stop followed by start:
 

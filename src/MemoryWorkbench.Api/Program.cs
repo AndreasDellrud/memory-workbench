@@ -2,17 +2,19 @@ using MemoryWorkbench.Telemetry;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Dapr.Client;
+using MemoryWorkbench.Api.Jobs;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using System.Net;
 using MemoryWorkbench.Api;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
 using ModelContextProtocol.AspNetCore;
 
-const string workerAppId = "memory-workbench-worker";
 const long maximumSourceBytes = 16 * 1024 * 1024;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.AddWorkbenchMetrics(worker: false);
+builder.AddWorkbenchMetrics();
 var companionAccess = new CompanionAccess(builder.Configuration);
 builder.AddNpgsqlDataSource("workbench");
 builder.Services.AddWorkbenchPersistence();
@@ -40,7 +42,16 @@ if (companionAccess.Restricted)
     // Binding errors must not reach Development's exception page, which includes request headers.
     builder.Services.Configure<RouteHandlerOptions>(options => options.ThrowOnBadRequest = false);
 }
-builder.Services.AddDaprClient();
+builder.Services.AddSingleton<FixtureCandidateExtractor>();
+builder.Services.AddSingleton<MemoryMaintenancePlanner>();
+builder.Services.AddSingleton<IVerificationEvidenceReader, AuthorizedSyntheticVerificationEvidenceReader>();
+builder.Services.AddScoped<MemoryMaintenanceExecutor>();
+builder.Services.AddScoped<DurableJobProcessor>();
+builder.Services.AddScoped<IAcceptedWorkWorkflowGateway, PostgresAcceptedWorkGateway>();
+builder.Services.AddScoped<AcceptedWorkRecovery>();
+builder.Services.AddSingleton<DurableJobWorker>();
+builder.Services.AddHostedService(services => services.GetRequiredService<DurableJobWorker>());
+builder.Services.AddHealthChecks().AddCheck<DurableJobWorker>("backgroundWorker");
 
 var app = builder.Build();
 app.UseWorkbenchMetrics();
@@ -60,30 +71,28 @@ app.UseStaticFiles();
 app.UseAntiforgery();
 app.MapGet("/api/antiforgery", (Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, HttpContext context) =>
     Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
-app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
+app.MapHealthChecks("/health", new HealthCheckOptions
+{
+    ResponseWriter = (context, report) => context.Response.WriteAsJsonAsync(new
+    {
+        status = report.Status == HealthStatus.Healthy ? "ready" : "unavailable",
+        backgroundWorker = report.Entries["backgroundWorker"].Status.ToString()
+    })
+});
 app.MapMcp("/mcp");
 app.MapMemoryInspection();
 
-app.MapGet("/api/dashboard", async (
-    WorkbenchRepository repository,
-    DaprClient daprClient,
-    CancellationToken cancellationToken) =>
+app.MapGet("/api/dashboard", async (WorkbenchRepository repository, CancellationToken cancellationToken) =>
+    Results.Ok((await repository.GetIngestionsAsync(cancellationToken)).Select(DescribeIngestion)));
+
+app.MapPost("/internal/recovery/accepted-work", async (
+    AcceptedWorkRecoveryCommand command, HttpContext context, AcceptedWorkRecovery recovery, CancellationToken cancellationToken) =>
 {
-    var imports = await repository.GetIngestionsAsync(cancellationToken);
-    var rows = await Task.WhenAll(imports.Select(async ingestion => new
-    {
-        ingestion.ArchiveId,
-        ingestion.WorkflowInstanceId,
-        ingestion.SourceId,
-        ingestion.Project,
-        ingestion.SourceFormat,
-        ingestion.Synthetic,
-        status = ingestion.Status.ToString(),
-        ingestion.CandidateCount,
-        ingestion.Failure,
-        workflow = await TryGetWorkflowStatusAsync(daprClient, ingestion.WorkflowInstanceId, cancellationToken)
-    }));
-    return Results.Ok(rows);
+    var address = context.Connection.RemoteIpAddress;
+    if (address is null || !IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address))
+        return Results.StatusCode(StatusCodes.Status403Forbidden);
+    try { return Results.Ok(await recovery.RecoverAsync(command, cancellationToken)); }
+    catch (ArgumentException exception) { return Results.BadRequest(new { error = exception.Message }); }
 });
 
 app.MapGet("/api/context", async (
@@ -127,13 +136,8 @@ app.MapPost("/api/memory/submissions", async (
             {
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
-
-            // Dapr exception details can contain internal endpoints and unrelated runtime state.
-            outcome = outcome with { SchedulingFailure = outcome.MaintenanceQueued ? null : "Maintenance scheduling unavailable; retry the same submission." };
         }
-        return outcome.MaintenanceQueued
-            ? Results.Accepted($"/api/memory/{outcome.Memory.Id}", outcome)
-            : Results.Json(outcome, statusCode: StatusCodes.Status503ServiceUnavailable);
+        return Results.Accepted($"/api/memory/{outcome.Memory.Id}", outcome);
     }
     catch (MemorySubmissionConflictException exception)
     {
@@ -228,9 +232,7 @@ app.MapPost("/api/memory/{memoryId}/maintenance", async (
             request.MaxItems,
             request.AttemptId,
             cancellationToken);
-        return outcome.MaintenanceQueued
-            ? Results.Accepted($"/api/memory/{memory.Id}", outcome)
-            : Results.Json(outcome, statusCode: StatusCodes.Status503ServiceUnavailable);
+        return Results.Accepted($"/api/memory/{memory.Id}", outcome);
     }
     catch (AcceptedWorkConflictException exception)
     {
@@ -245,7 +247,6 @@ app.MapPost("/api/memory/{memoryId}/maintenance", async (
 app.MapPost("/api/imports", async (
     IFormFile? source,
     WorkbenchRepository repository,
-    DaprClient daprClient,
     CancellationToken cancellationToken) =>
 {
     if (source is null || source.Length == 0)
@@ -282,57 +283,19 @@ app.MapPost("/api/imports", async (
         return Results.Json(new { error = exception.Message }, statusCode: StatusCodes.Status410Gone);
     }
 
-    try
+    return Results.Accepted($"/api/sources/{hash}/status", new
     {
-        var schedule = await daprClient.InvokeMethodAsync<ScheduleWorkflowRequest, ScheduleWorkflowResponse>(
-            HttpMethod.Post,
-            workerAppId,
-            $"internal/imports/{hash}/schedule",
-            new ScheduleWorkflowRequest(hash),
-            cancellationToken);
-
-        if (await repository.GetSourceDeletionAsync(hash, cancellationToken) is not null)
-        {
-            return Results.Json(new
-            {
-                error = $"Source '{hash}' was deleted while its duplicate import was being scheduled."
-            }, statusCode: StatusCodes.Status410Gone);
-        }
-
-        return Results.Accepted($"/api/sources/{hash}/status", new
-        {
-            archiveId = hash,
-            duplicate = !stored.Created,
-            originalBytesPreserved = true,
-            workflowInstanceId = schedule.WorkflowInstanceId,
-            workflowStatus = schedule.WorkflowStatus
-        });
-    }
-    catch (Exception exception)
-    {
-        if (await repository.GetSourceDeletionAsync(hash, cancellationToken) is not null)
-        {
-            return Results.Json(new
-            {
-                error = $"Source '{hash}' was deleted while its duplicate import was being scheduled."
-            }, statusCode: StatusCodes.Status410Gone);
-        }
-
-        return Results.Json(new
-        {
-            archiveId = hash,
-            duplicate = !stored.Created,
-            originalBytesPreserved = true,
-            schedulingFailure = exception.Message,
-            retry = "Upload the same file again to retry scheduling; its source archive is content-addressed."
-        }, statusCode: StatusCodes.Status503ServiceUnavailable);
-    }
+        archiveId = hash,
+        duplicate = !stored.Created,
+        originalBytesPreserved = true,
+        workflowInstanceId = stored.Ingestion.WorkflowInstanceId,
+        workflowStatus = stored.Ingestion.Status.ToString()
+    });
 });
 
 app.MapGet("/api/sources/{archiveId}/status", async (
     string archiveId,
     WorkbenchRepository repository,
-    DaprClient daprClient,
     CancellationToken cancellationToken) =>
 {
     var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
@@ -341,19 +304,7 @@ app.MapGet("/api/sources/{archiveId}/status", async (
         return Results.NotFound();
     }
 
-    return Results.Ok(new
-    {
-        ingestion.ArchiveId,
-        ingestion.WorkflowInstanceId,
-        ingestion.SourceId,
-        ingestion.Project,
-        ingestion.SourceFormat,
-        ingestion.Synthetic,
-        status = ingestion.Status.ToString(),
-        ingestion.CandidateCount,
-        ingestion.Failure,
-        workflow = await TryGetWorkflowStatusAsync(daprClient, ingestion.WorkflowInstanceId, cancellationToken)
-    });
+    return Results.Ok(DescribeIngestion(ingestion));
 });
 
 app.MapGet("/api/sources/{archiveId}/candidates", async (
@@ -502,7 +453,6 @@ app.MapDelete("/api/sources/{archiveId}", async (
     string archiveId,
     [Microsoft.AspNetCore.Mvc.FromBody] SourceDeletionRequest request,
     WorkbenchRepository repository,
-    DaprClient daprClient,
     CancellationToken cancellationToken) =>
 {
     if (string.IsNullOrWhiteSpace(request.ConfirmSha256))
@@ -511,86 +461,22 @@ app.MapDelete("/api/sources/{archiveId}", async (
     }
 
     var confirmedSha256 = request.ConfirmSha256.Trim();
-    var existingDeletion = await repository.GetSourceDeletionAsync(archiveId, cancellationToken);
-    if (existingDeletion is not null)
-    {
-        var replay = await repository.DeleteSourceAsync(
-            archiveId,
-            confirmedSha256,
-            existingDeletion.WorkflowInstanceId ?? $"ingest-v2-{archiveId}",
-            existingDeletion.DeletedAtUtc,
-            cancellationToken);
-        if (replay.Outcome == SourceDeletionOutcome.HashMismatch)
-        {
-            return Results.BadRequest(new
-            {
-                error = "confirmSha256 does not match the source being deleted."
-            });
-        }
-
-        return await PurgeDeletedSourceWorkflowAsync(
-            daprClient,
-            replay,
-            alreadyDeleted: true,
-            cancellationToken);
-    }
-
     var ingestion = await repository.GetIngestionAsync(archiveId, cancellationToken);
-    if (ingestion is null)
-    {
-        var archive = await repository.GetArchiveAsync(archiveId, cancellationToken);
-        return archive is null
-            ? Results.NotFound()
-            : Results.Conflict(new
-            {
-                error = "The source catalogue is incomplete and cannot be deleted safely."
-            });
-    }
-
-    WorkflowDeletionReadiness readiness;
-    try
-    {
-        readiness = await daprClient.InvokeMethodAsync<WorkflowDeletionReadiness>(
-            HttpMethod.Get,
-            workerAppId,
-            $"internal/workflows/{ingestion.WorkflowInstanceId}/deletion-readiness",
-            cancellationToken);
-    }
-    catch (Exception exception)
-    {
-        return Results.Json(new
-        {
-            error = "Workflow deletion readiness could not be established; the source was not deleted.",
-            detail = exception.Message
-        }, statusCode: StatusCodes.Status503ServiceUnavailable);
-    }
-
-    if (!readiness.Terminal)
-    {
-        return Results.Conflict(new
-        {
-            error = "The source workflow must complete before deletion.",
-            workflowStatus = readiness.Status
-        });
-    }
-
     var result = await repository.DeleteSourceAsync(
         archiveId,
         confirmedSha256,
-        ingestion.WorkflowInstanceId,
+        ingestion?.WorkflowInstanceId ?? string.Empty,
         DateTimeOffset.UtcNow,
         cancellationToken);
-    if (result.Outcome is SourceDeletionOutcome.Deleted or SourceDeletionOutcome.AlreadyDeleted)
-    {
-        return await PurgeDeletedSourceWorkflowAsync(
-            daprClient,
-            result,
-            result.Outcome == SourceDeletionOutcome.AlreadyDeleted,
-            cancellationToken);
-    }
 
     return result.Outcome switch
     {
+        SourceDeletionOutcome.Deleted or SourceDeletionOutcome.AlreadyDeleted => Results.Ok(new
+        {
+            deleted = true,
+            alreadyDeleted = result.Outcome == SourceDeletionOutcome.AlreadyDeleted,
+            tombstone = result.Tombstone
+        }),
         SourceDeletionOutcome.NotFound => Results.NotFound(),
         SourceDeletionOutcome.HashMismatch => Results.BadRequest(new
         {
@@ -603,7 +489,7 @@ app.MapDelete("/api/sources/{archiveId}", async (
         }),
         SourceDeletionOutcome.WorkflowNotTerminal => Results.Conflict(new
         {
-            error = "The source workflow changed while deletion was being prepared; retry after it is terminal."
+            error = "The source ingestion changed while deletion was being prepared. Retry the request."
         }),
         _ => Results.Conflict(new
         {
@@ -616,7 +502,6 @@ app.MapPost("/api/candidates/review", async (
     ReviewRequest request,
     WorkbenchRepository repository,
     AcceptedWorkRepository acceptedWork,
-    DaprClient daprClient,
     CancellationToken cancellationToken) =>
 {
     if (request.Decision is not ReviewDecision.Accepted and not ReviewDecision.Rejected)
@@ -640,58 +525,18 @@ app.MapPost("/api/candidates/review", async (
         return Results.NotFound(new { error = $"Candidate '{request.CandidateId}' does not exist." });
     }
 
-    var ingestion = await repository.GetIngestionAsync(candidate.ArchiveId, cancellationToken);
-    if (ingestion is null)
-    {
-        return Results.Conflict(new { error = "The candidate source has no ingestion workflow record." });
-    }
-    var isLegacyWorkflow = !ingestion.WorkflowInstanceId.StartsWith("ingest-v2-", StringComparison.Ordinal);
-
     try
     {
-        await acceptedWork.AcceptReviewAsync(candidate.ArchiveId, candidate.Id, request.Decision, request.Reviewer, cancellationToken);
-    }
-    catch (AcceptedWorkConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
-    catch (ReviewConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
-    catch (SourcePreviouslyDeletedException) { return Results.StatusCode(StatusCodes.Status410Gone); }
-
-    if (candidate.ReviewDecision != ReviewDecision.Pending)
-    {
-        if (candidate.ReviewDecision != request.Decision)
-        {
-            return Results.Conflict(new { error = $"Candidate '{candidate.Id}' already has review decision '{candidate.ReviewDecision}'." });
-        }
-
-        if (!isLegacyWorkflow)
-        {
-            return Results.Ok(new { candidate, workflowNotificationQueued = false, reviewPersisted = true });
-        }
-    }
-
-    try
-    {
-        var notification = await daprClient.InvokeMethodAsync<ReviewNotificationRequest, ReviewNotificationResponse>(
-            HttpMethod.Post,
-            workerAppId,
-            $"internal/imports/{candidate.ArchiveId}/review-notification",
-            new ReviewNotificationRequest(candidate.Id, request.Decision, request.Reviewer.Trim()),
-            cancellationToken);
-        if (!notification.Accepted)
-        {
-            if (notification.AlreadyPersisted)
-            {
-                var persisted = await repository.GetCandidateAsync(candidate.Id, cancellationToken);
-                return Results.Ok(new { candidate = persisted ?? candidate, workflowNotificationQueued = false, reviewPersisted = true });
-            }
-
-            return Results.Conflict(new { error = $"Candidate '{candidate.Id}' already has review decision '{notification.CurrentDecision}'." });
-        }
-
-        if (notification.ReviewPersisted)
+        var receipt = await acceptedWork.AcceptReviewAsync(
+            candidate.ArchiveId, candidate.Id, request.Decision, request.Reviewer, cancellationToken);
+        if (receipt.State == AcceptedWorkState.Applied)
         {
             var persisted = await repository.GetCandidateAsync(candidate.Id, cancellationToken);
-            return Results.Ok(new { candidate = persisted ?? candidate, workflowNotificationQueued = true, reviewPersisted = true });
+            return Results.Ok(new { candidate = persisted ?? candidate, workflowNotificationQueued = false, reviewPersisted = true });
         }
+
+        if (receipt.State != AcceptedWorkState.Pending)
+            return Results.Conflict(new { error = "The accepted review has conflicting durable effects." });
 
         return Results.Accepted($"/api/sources/{candidate.ArchiveId}/status", new
         {
@@ -702,19 +547,11 @@ app.MapPost("/api/candidates/review", async (
             reviewPersisted = false
         });
     }
-    catch (Exception exception)
-    {
-        return Results.Json(new
-        {
-            archiveId = candidate.ArchiveId,
-            candidateId = candidate.Id,
-            decision = request.Decision.ToString(),
-            workflowNotificationQueued = (bool?)null,
-            reviewPersisted = false,
-            retry = "Queue status is unknown. Refresh the source before retrying the same decision.",
-            notificationFailure = exception.Message
-        }, statusCode: StatusCodes.Status503ServiceUnavailable);
-    }
+    catch (AcceptedWorkConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
+    catch (ReviewConflictException exception) { return Results.Conflict(new { error = exception.Message }); }
+    catch (CandidateNotFoundException) { return Results.NotFound(); }
+    catch (SourceCatalogueIncompleteException exception) { return Results.Conflict(new { error = exception.Message }); }
+    catch (SourcePreviouslyDeletedException) { return Results.StatusCode(StatusCodes.Status410Gone); }
 });
 
 app.Run();
@@ -735,74 +572,32 @@ static bool TryResolveScopeQuery(HttpRequest request, out string? rawScope, out 
     return true;
 }
 
-static async Task<object> TryGetWorkflowStatusAsync(
-    DaprClient daprClient,
-    string workflowInstanceId,
-    CancellationToken cancellationToken)
+// Keep the workflow-shaped fields for the existing UI and API clients.
+static object DescribeIngestion(IngestionRecord ingestion) => new
 {
-    try
+    ingestion.ArchiveId,
+    ingestion.WorkflowInstanceId,
+    ingestion.SourceId,
+    ingestion.Project,
+    ingestion.SourceFormat,
+    ingestion.Synthetic,
+    status = ingestion.Status.ToString(),
+    ingestion.CandidateCount,
+    ingestion.Failure,
+    workflow = new
     {
-        return await daprClient.InvokeMethodAsync<WorkflowStatusResponse>(
-            HttpMethod.Get,
-            workerAppId,
-            $"internal/workflows/{workflowInstanceId}",
-            cancellationToken);
+        exists = true,
+        status = ingestion.Status.ToString(),
+        createdAt = ingestion.CreatedAtUtc,
+        lastUpdatedAt = ingestion.UpdatedAtUtc,
+        failure = ingestion.Failure
     }
-    catch (Exception exception)
-    {
-        return new { status = "Unavailable", detail = exception.Message };
-    }
-}
+};
 
-static async Task<IResult> PurgeDeletedSourceWorkflowAsync(
-    DaprClient daprClient,
-    SourceDeletionResult deletion,
-    bool alreadyDeleted,
-    CancellationToken cancellationToken)
-{
-    var tombstone = deletion.Tombstone
-        ?? throw new InvalidOperationException("A successful source deletion must retain a tombstone.");
-    var workflowInstanceId = tombstone.WorkflowInstanceId ?? $"ingest-v2-{tombstone.Id}";
-    try
-    {
-        var purge = await daprClient.InvokeMethodAsync<WorkflowPurgeResponse>(
-            HttpMethod.Delete,
-            workerAppId,
-            $"internal/workflows/{workflowInstanceId}/retained-state",
-            cancellationToken);
-        return Results.Ok(new
-        {
-            deleted = true,
-            alreadyDeleted,
-            workflowStateDeleted = purge.Purged || purge.AlreadyAbsent,
-            tombstone
-        });
-    }
-    catch (Exception exception)
-    {
-        return Results.Json(new
-        {
-            deleted = true,
-            alreadyDeleted,
-            workflowStateDeleted = false,
-            retry = "Repeat the same DELETE request to finish purging terminal workflow state.",
-            purgeFailure = exception.Message,
-            tombstone
-        }, statusCode: StatusCodes.Status503ServiceUnavailable);
-    }
-}
-
-internal sealed record ScheduleWorkflowRequest(string ArchiveId);
-internal sealed record ScheduleWorkflowResponse(string ArchiveId, string WorkflowInstanceId, bool WorkflowExists, string WorkflowStatus);
-internal sealed record WorkflowStatusResponse(bool Exists, string Status, DateTimeOffset? CreatedAt, DateTimeOffset? LastUpdatedAt, string? Failure);
 internal sealed record ReviewRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
-internal sealed record ReviewNotificationRequest(string CandidateId, ReviewDecision Decision, string Reviewer);
-internal sealed record ReviewNotificationResponse(bool Accepted, bool AlreadyPersisted, bool ReviewPersisted, ReviewDecision? CurrentDecision);
 internal sealed record MaintenanceRetryRequest(
     string AttemptId,
     int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);
 internal sealed record SourceDeletionRequest(string ConfirmSha256);
-internal sealed record WorkflowDeletionReadiness(bool Exists, bool Terminal, string Status);
-internal sealed record WorkflowPurgeResponse(bool Purged, bool AlreadyAbsent);
 
 public partial class Program;

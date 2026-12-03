@@ -5,7 +5,6 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Dapr.Client;
 using MemoryWorkbench.Api;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
@@ -119,12 +118,11 @@ public sealed partial class CompanionAccessTests
         using var client = AuthorizedClient(app);
         var submission = Observation(app.Project, "original");
         using var response = await client.PostAsJsonAsync("/api/memory/submissions", submission, Json);
-        // No Dapr sidecar in this fixture: storage success and scheduling failure remain distinct.
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var outcome = (await response.Content.ReadFromJsonAsync<AgentMemorySubmissionOutcome>(Json))!;
         Assert.True(outcome.Created);
-        Assert.False(outcome.MaintenanceQueued);
-        Assert.Equal("Maintenance scheduling unavailable; retry the same submission.", outcome.SchedulingFailure);
+        Assert.True(outcome.MaintenanceQueued);
+        Assert.Null(outcome.SchedulingFailure);
         Assert.Equal(MemoryAuthority.AgentObservation, outcome.Memory.Authority);
 
         using var scope = app.Services.CreateScope();
@@ -142,7 +140,7 @@ public sealed partial class CompanionAccessTests
         var correction = submission with { SubmissionId = "correction", Kind = AgentMemoryKind.Correction,
             RelatedMemoryId = outcome.Memory.Id, Text = "Reconsider the design: the synthetic constraint has changed." };
         using var corrected = await freshClient.PostAsJsonAsync("/api/memory/submissions", correction, Json);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, corrected.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, corrected.StatusCode);
         await Curate(repository, app.Project);
         context = await freshClient.GetFromJsonAsync<ProjectKnowledgeContext>("/api/context?project=" + app.Project, Json);
         Assert.Equal(MemoryAuthority.AgentCorrection, Assert.Single(context!.Memories).Authority);
@@ -251,8 +249,6 @@ public sealed partial class CompanionAccessTests
             builder.ConfigureServices(services =>
             {
                 services.AddSingleton<IStartupFilter>(new AddressFilter(remoteAddress ?? IPAddress.Loopback));
-                services.RemoveAll<DaprClient>();
-                services.AddSingleton(new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build());
                 if (failRepository)
                 {
                     services.AddScoped<AgentMemoryRepository>(_ => throw new InvalidOperationException("synthetic-private-database-detail"));

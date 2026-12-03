@@ -12,7 +12,7 @@ public static class MetricsRegistration
 {
     public const string DefaultEndpoint = "http://127.0.0.1:4318/v1/metrics";
 
-    public static IHostApplicationBuilder AddWorkbenchMetrics(this IHostApplicationBuilder builder, bool worker)
+    public static IHostApplicationBuilder AddWorkbenchMetrics(this IHostApplicationBuilder builder)
     {
         builder.Services.AddMetrics();
         builder.Services.AddSingleton<WorkbenchMetrics>();
@@ -31,7 +31,7 @@ public static class MetricsRegistration
         builder.Services.AddOpenTelemetry().WithMetrics(metrics => metrics
             .AddMeter(WorkbenchMetrics.MeterName)
             .SetResourceBuilder(ResourceBuilder.CreateEmpty().AddAttributes([
-                new KeyValuePair<string, object>("service.name", worker ? "memory-workbench-worker" : "memory-workbench-api")]))
+                new KeyValuePair<string, object>("service.name", "memory-workbench-api")]))
             .SetExemplarFilter(ExemplarFilterType.AlwaysOff)
             .AddOtlpExporter((options, reader) =>
             {

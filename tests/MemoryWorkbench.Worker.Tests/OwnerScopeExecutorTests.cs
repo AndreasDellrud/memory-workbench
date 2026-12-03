@@ -2,7 +2,7 @@ using System.Diagnostics.Metrics;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
 using MemoryWorkbench.Telemetry;
-using MemoryWorkbench.Worker;
+using MemoryWorkbench.Api.Jobs;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 

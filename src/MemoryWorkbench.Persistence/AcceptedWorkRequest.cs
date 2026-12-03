@@ -27,6 +27,9 @@ public sealed record AcceptedReviewRequest
 
 public sealed record AcceptedMaintenanceRequest
 {
+    public const string InitialAttemptId = "submission";
+    public const int DefaultMaxItems = 100;
+
     public required string Id { get; init; }
     public required long Generation { get; init; }
     public required string Project { get; init; }

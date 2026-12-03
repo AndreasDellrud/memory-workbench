@@ -1,6 +1,6 @@
 using MemoryWorkbench.Persistence;
 
-namespace MemoryWorkbench.Worker;
+namespace MemoryWorkbench.Api.Jobs;
 
 public sealed record AcceptedWorkRecoveryCommand(string Project, int MaxItems = 100, long AfterGeneration = 0, long? CutoffGeneration = null);
 public sealed record AcceptedWorkRecoveryResult(
@@ -60,7 +60,6 @@ public sealed class AcceptedWorkRecovery(
                     await requests.ReconcileReviewAsync(review.ArchiveId, review.CandidateId, cancellationToken);
                 obsolete++;
             }
-            catch (AcceptedWorkRuntimeConflictException) { conflicts++; reasons.Add("RuntimePayloadOrEffectNotEstablished"); }
             catch (UnsupportedAcceptedWorkException) { reasons.Add("UnsupportedWorkflowVersion"); }
             catch (CandidateNotFoundException) { reasons.Add("MissingTarget"); }
             catch (MemoryNotFoundException) { reasons.Add("MissingTarget"); }

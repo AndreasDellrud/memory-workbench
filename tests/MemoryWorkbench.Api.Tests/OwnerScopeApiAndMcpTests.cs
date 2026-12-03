@@ -10,7 +10,6 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Dapr.Client;
 using ModelContextProtocol.Protocol;
 using Xunit;
 
@@ -209,11 +208,11 @@ public sealed partial class CompanionAccessTests
         using var unapprovedPersonal = await http.PostAsJsonAsync("/api/memory/submissions", Observation("personal", "denied-1"), Json);
         using var wrongKind = await http.PostAsJsonAsync("/api/memory/submissions", ownerSubmission with { SubmissionId = "wrong-kind", ScopeKind = MemoryScopeKind.Project }, Json);
 
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, projResp.StatusCode);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, ownerResp.StatusCode);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, ownerRetry.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, projResp.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, ownerResp.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, ownerRetry.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, ownerConflict.StatusCode);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, banterResp.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, banterResp.StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, unapprovedPersonal.StatusCode);
         Assert.Equal(HttpStatusCode.BadRequest, wrongKind.StatusCode);
 
@@ -348,11 +347,6 @@ public sealed partial class CompanionAccessTests
             builder.UseSetting("ConnectionStrings:workbench",
                 Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")
                 ?? "Host=127.0.0.1;Port=1;Database=unused;Username=unused;Password=unused;Timeout=1");
-            builder.ConfigureServices(services =>
-            {
-                services.RemoveAll<DaprClient>();
-                services.AddSingleton(new DaprClientBuilder().UseHttpEndpoint("http://127.0.0.1:1").Build());
-            });
         }
     }
 }

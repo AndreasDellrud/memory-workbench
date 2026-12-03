@@ -1,4 +1,4 @@
-# API and worker metrics
+# API and maintenance metrics
 
 Memory Workbench exports metrics through OpenTelemetry using OTLP/HTTP protobuf.
 The workstation development target is the existing standalone Aspire receiver at
@@ -8,9 +8,8 @@ receiver.
 ## Launch and configuration
 
 The normal `./scripts/run-local.sh` path starts the AppHost, which enables metrics
-for both child services and supplies the shared receiver endpoint. Direct API and
-worker hosts default to disabled, keeping isolated test hosts independent of the
-workstation receiver.
+for HTTP and background maintenance in the API process and supplies the shared
+receiver endpoint. Direct API hosts default to disabled.
 
 Disable export for an AppHost/run-local session:
 
@@ -36,22 +35,9 @@ or fragment. Disabled export does not require an endpoint.
 
 ### Disposable validation
 
-`./scripts/run-local.sh --disposable` uses the same AppHost and services with a
-fresh PostgreSQL volume. It requires existing local Dapr tools and explicitly
-supplied private configuration; it skips shared Dapr initialization and persistent
-user-secret access. The required environment variables are:
-
-- `Disposable__PostgresPassword`: an ephemeral password injected privately.
-- `Disposable__ResourcesPath`: a private directory containing Dapr components
-  backed by a disposable state store.
-- `Disposable__PlacementHostAddress` and `Disposable__SchedulerHostAddress`:
-  endpoints of the disposable Dapr system services.
-- `Disposable__Namespace`: a namespace unique to the disposable run.
-
-Prepare and own those dependencies before launch. Missing settings fail rather
-than falling back to product state. This option does not make an arbitrary supplied
-component file or dependency disposable: verify its destinations and resource
-ownership before sending data, and remove only resources created for the run.
+Set `Disposable__PostgresPassword` to an ephemeral password and run
+`./scripts/run-local.sh --disposable`. Aspire starts dedicated PostgreSQL
+without the named persistent volume and skips the persistent user secret.
 
 ## Measurements and privacy
 
@@ -62,7 +48,7 @@ ownership before sending data, and remove only resources created for the run.
 | `mwb.maintenance.attempts` | Counter, attempts | Maintenance executor invocations, including reused existing runs and failures |
 | `mwb.maintenance.duration` | Histogram, seconds | Elapsed time for an individual maintenance executor invocation |
 
-Service identities are `memory-workbench-api` and `memory-workbench-worker`.
+Both HTTP and background maintenance metrics use the `memory-workbench-api` service identity.
 Measurement dimensions use fixed operation, result, role and outcome categories.
 Unknown operations collapse into a fixed fallback. Project, source, memory,
 workflow and request IDs, paths, query strings, source text, exception messages,
@@ -78,14 +64,13 @@ denied, missing, conflicting, oversized, client-error, server-error and cancelle
 requests without retaining request-specific values.
 
 Maintenance measurements describe process-local execution attempts. They are not
-an audit of unique applied changes or end-to-end workflow latency. Dapr can retry
-activities; an invocation that returns an existing run is distinguished from a
+an audit of unique applied changes or end-to-end job latency. The queue can retry
+jobs. An invocation that returns an existing run is distinguished from a
 result returned through maintenance execution. Specifically, `reused` means the
 initial completed-run lookup found a result; `returned` means execution returned
 a result. A concurrent repository retry can still reuse work on the latter path,
 so neither label proves that this invocation uniquely applied a change.
-Instrumentation belongs at the executor boundary, outside replayed workflow
-orchestration.
+Instrumentation records executor invocations across job replays.
 
 Export uses the SDK's bounded background reader. Receiver availability does not
 decide whether an API operation, transaction or workflow succeeds. Metrics can be

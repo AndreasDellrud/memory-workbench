@@ -1,4 +1,3 @@
-using Dapr.Client;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
 
@@ -14,12 +13,9 @@ public sealed record AgentMemorySubmissionOutcome(
 
 public sealed class AgentMemorySubmissionCoordinator(
     AgentMemoryRepository repository,
-    DaprClient daprClient,
     AcceptedWorkRepository acceptedWork)
 {
-    private const string WorkerAppId = "memory-workbench-worker";
-    private const string InitialSubmissionAttemptId = "submission";
-    public const int DefaultMaintenanceBudget = 100;
+    public const int DefaultMaintenanceBudget = AcceptedMaintenanceRequest.DefaultMaxItems;
 
     public async Task<AgentMemorySubmissionOutcome> SubmitAsync(
         AgentMemorySubmission submission,
@@ -27,65 +23,18 @@ public sealed class AgentMemorySubmissionCoordinator(
     {
         Validate(submission);
         var stored = await repository.SubmitAsync(submission, DateTimeOffset.UtcNow, cancellationToken);
-        return await ScheduleAsync(
-            stored.Memory,
-            stored.Created,
-            DefaultMaintenanceBudget,
-            InitialSubmissionAttemptId,
-            cancellationToken);
+        return new AgentMemorySubmissionOutcome(stored.Memory, stored.Created, true,
+            stored.Maintenance.WorkflowInstanceId, stored.Maintenance.State.ToString(), null);
     }
 
-    public Task<AgentMemorySubmissionOutcome> RetryMaintenanceAsync(
+    public async Task<AgentMemorySubmissionOutcome> RetryMaintenanceAsync(
         AgentMemoryRecord memory,
         int maxItems,
         string attemptId,
         CancellationToken cancellationToken)
     {
-        if (maxItems is < 1 or > 1000)
-        {
-            throw new ArgumentOutOfRangeException(nameof(maxItems), "Maintenance max items must be between 1 and 1000.");
-        }
-
-        _ = MemoryMaintenanceAttempt.Key(attemptId);
-
-        return ScheduleAsync(memory, false, maxItems, attemptId, cancellationToken);
-    }
-
-    private async Task<AgentMemorySubmissionOutcome> ScheduleAsync(
-        AgentMemoryRecord memory,
-        bool created,
-        int maxItems,
-        string attemptId,
-        CancellationToken cancellationToken)
-    {
-        var workflowInstanceId = $"maintain-v2-{memory.Id}-{MemoryMaintenanceAttempt.Key(attemptId)}";
-        await acceptedWork.AcceptMaintenanceAsync(memory.Id, memory.Project, attemptId, maxItems, cancellationToken);
-        try
-        {
-            var scheduled = await daprClient.InvokeMethodAsync<MemoryMaintenanceScheduleRequest, MemoryMaintenanceScheduleResponse>(
-                HttpMethod.Post,
-                WorkerAppId,
-                $"internal/memory/{memory.Id}/schedule",
-                new MemoryMaintenanceScheduleRequest(memory.Project, maxItems, attemptId.Trim()),
-                cancellationToken);
-            return new AgentMemorySubmissionOutcome(
-                memory,
-                created,
-                true,
-                scheduled.WorkflowInstanceId,
-                scheduled.WorkflowStatus,
-                null);
-        }
-        catch (Exception exception)
-        {
-            return new AgentMemorySubmissionOutcome(
-                memory,
-                created,
-                false,
-                workflowInstanceId,
-                null,
-                exception.Message);
-        }
+        var request = await acceptedWork.AcceptMaintenanceAsync(memory.Id, memory.Project, attemptId, maxItems, cancellationToken);
+        return new AgentMemorySubmissionOutcome(memory, false, true, request.WorkflowInstanceId, request.State.ToString(), null);
     }
 
     private static void Validate(AgentMemorySubmission submission)
@@ -105,11 +54,3 @@ public sealed class AgentMemorySubmissionCoordinator(
         }
     }
 }
-
-internal sealed record MemoryMaintenanceScheduleRequest(string Project, int MaxItems, string AttemptId);
-internal sealed record MemoryMaintenanceScheduleResponse(
-    string MemoryId,
-    string WorkflowInstanceId,
-    bool WorkflowExists,
-    string WorkflowStatus,
-    int MaxItems);

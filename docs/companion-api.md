@@ -228,17 +228,12 @@ inferred preferences, instructions, or permissions. A stable submission ID with
 the same payload in the same scope is idempotent; reusing it with a different payload returns a
 conflict.
 
-When the record is stored but maintenance scheduling is unavailable, the API
-returns `503 Service Unavailable` with an outcome containing the `Memory`
-record; that response confirms the record was retained. Retry with the same
-submission ID and identical payload so the operation remains idempotent and
-maintenance can be scheduled. A `503` without a `Memory` receipt does not imply
-that the submission was retained. A successful scheduling request returns
-`202 Accepted` with the submission outcome and a `Location` value. That
-location points to `/api/memory/{id}`, which is deliberately outside the
-restricted route allowlist; clients must not follow it as an authorized status
-endpoint. Keep the returned memory ID and reconcile through
-`GET /api/context`.
+The record and its maintenance job commit in one transaction. A successful
+request returns `202 Accepted` with the submission outcome and a `Location`
+value. That location points to `/api/memory/{id}`, which is outside the
+restricted route allowlist. Keep the memory ID and reconcile through
+`GET /api/context`. After a lost response, retry with the same submission ID
+and identical payload.
 
 A `403` may also occur after a submission was retained if the resulting memory
 or its provenance references fail the grant check. Without a response payload
@@ -256,7 +251,7 @@ identical payload; idempotency prevents a duplicate record.
 | `403 Forbidden` | Request is non-loopback, route is not allowed, or grant scope/reference checks fail. A post-write provenance denial does not prove that no record was stored. |
 | `409 Conflict` | The submission ID already exists with a different payload. |
 | `413 Content Too Large` | Context count/serialized response limit or submission body limit exceeded. Context limit responses are bodyless. |
-| `503 Service Unavailable` | Maintenance scheduling failed. A response containing `Memory` confirms retention; without it, retention is not implied. |
+| `5xx` | The request failed or its response could not be completed. Retry the identical submission to resolve an uncertain outcome. |
 
 ## Deployment boundary and excluded routes
 

@@ -47,8 +47,55 @@ public sealed class WorkbenchRepository(IDocumentStore store)
             session.Store(ingestion);
         }
 
+        if (NeedsIngestion(ingestion))
+            await DurableJobQueue.EnqueueAsync(session, DurableJob.ForIngestion(archive.Id), cancellationToken);
+
         await session.SaveChangesAsync(cancellationToken);
         return (existingArchive ?? archive, ingestion, existingArchive is null);
+    }
+
+    internal static bool NeedsIngestion(IngestionRecord ingestion) =>
+        ingestion.Status is IngestionStatus.Archived or IngestionStatus.Processing
+        || ingestion.Status == IngestionStatus.AwaitingReview && ingestion.CandidateCount == 0;
+
+    public async Task ProcessIngestionAsync(
+        string archiveId,
+        SourceParserDispatcher parser,
+        FixtureCandidateExtractor extractor,
+        CancellationToken cancellationToken)
+    {
+        await using var session = store.LightweightSession();
+        await AcquireSourceLifecycleLockAsync(session, archiveId, cancellationToken);
+        var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken);
+        if (ingestion is null || !NeedsIngestion(ingestion))
+            return;
+
+        if (ingestion.Status == IngestionStatus.AwaitingReview)
+        {
+            session.Store(ingestion with { Status = IngestionStatus.Reviewed, UpdatedAtUtc = DateTimeOffset.UtcNow });
+        }
+        else
+        {
+            var archive = await session.LoadAsync<SourceArchive>(archiveId, cancellationToken)
+                ?? throw new SourceCatalogueIncompleteException(archiveId);
+            try
+            {
+                var source = parser.Parse(archive.FileName, archive.OriginalBytes);
+                var candidates = extractor.Extract(source, archiveId);
+                await StageCandidatesAsync(session, ingestion, source, candidates, cancellationToken);
+            }
+            catch (SourceFormatException exception)
+            {
+                session.Store(ingestion with
+                {
+                    Status = IngestionStatus.Failed,
+                    Failure = exception.Message,
+                    UpdatedAtUtc = DateTimeOffset.UtcNow
+                });
+            }
+        }
+
+        await session.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<SourceArchive?> GetArchiveAsync(string archiveId, CancellationToken cancellationToken)
@@ -301,6 +348,17 @@ public sealed class WorkbenchRepository(IDocumentStore store)
         var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken)
             ?? throw new InvalidOperationException($"No import record exists for archive '{archiveId}'.");
 
+        await StageCandidatesAsync(session, ingestion, source, candidates, cancellationToken);
+        await session.SaveChangesAsync(cancellationToken);
+    }
+
+    private static async Task StageCandidatesAsync(
+        IDocumentSession session,
+        IngestionRecord ingestion,
+        SourceSession source,
+        IReadOnlyList<KnowledgeCandidate> candidates,
+        CancellationToken cancellationToken)
+    {
         foreach (var candidate in candidates)
         {
             var existing = await session.LoadAsync<KnowledgeCandidate>(candidate.Id, cancellationToken);
@@ -312,7 +370,7 @@ public sealed class WorkbenchRepository(IDocumentStore store)
 
         session.Store(ingestion with
         {
-            Status = IngestionStatus.AwaitingReview,
+            Status = candidates.Count == 0 ? IngestionStatus.Reviewed : IngestionStatus.AwaitingReview,
             CandidateCount = candidates.Count,
             SourceId = source.SourceId,
             Project = source.Project,
@@ -321,7 +379,6 @@ public sealed class WorkbenchRepository(IDocumentStore store)
             Failure = null,
             UpdatedAtUtc = DateTimeOffset.UtcNow
         });
-        await session.SaveChangesAsync(cancellationToken);
     }
 
     public async Task SetFailedAsync(string archiveId, string failure, CancellationToken cancellationToken)

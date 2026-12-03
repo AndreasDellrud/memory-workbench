@@ -1,41 +1,33 @@
 # Accepted-work recovery
 
-The worker can reconcile and redispatch captured review decisions and bounded
-memory-maintenance requests from Marten/PostgreSQL when Dapr state is missing or
-uncertain. This is a local operational facility within the selected
-Aspire/Dapr/Marten stack. It does not establish full application readiness,
-restore a deployment, or replace the [inspection-only backup procedure](backup-restore.md).
+The Memory Workbench API runs a background worker against the same
+Marten/PostgreSQL database as the catalogue. Observation submission and its
+maintenance job commit together. Source uploads and review decisions likewise
+commit their jobs with the source or review receipt.
 
-## What is recoverable
+## Restart and cutover
 
-Accepted review requests retain the exact archive, candidate, final decision,
-reviewer, workflow identity/version and payload hash. Maintenance requests retain
-the exact memory, project, attempt, item budget, workflow version and payload
-hash. Reusing an identity with a different payload is a conflict. Initial memory
-submission and its maintenance intent are committed atomically; dispatch happens
-after capture. A runtime acknowledgement alone does not prove that database
-effects were applied.
-A stored request or receipt preserves the original actor and provenance; it
-does not confer owner approval, source permission or execution authority.
+The worker claims a job with PostgreSQL `FOR UPDATE SKIP LOCKED`. The claim
+ends when its transaction commits, rolls back, or loses the connection.
+A restarted worker can claim an interrupted job as soon as PostgreSQL releases
+the lock. Maintenance uses stable attempt and role IDs. If Curator committed
+before interruption, the restarted job reuses that run and continues to Verifier.
+Review reuses an applied decision and its history. Failed execution attempts
+remain in the queue with a delay of up to five minutes between retries. Inspect
+the API log for failed attempts and `/health` for worker queue availability.
 
-Recovery reconciles database evidence before dispatch and after dispatch. Review
-application requires the matching decision and review history; maintenance
-application requires matching Curator and Verifier phase records. A deleted
-source makes its pending review obsolete rather than recreating it. Uncertain
-runtime inputs, conflicting effects and unsupported workflow contracts are
-reported rather than guessed. Recovery can recreate supported missing workflows
-and retry failed or terminated workflows using the captured request.
-
-This coverage begins with durable request capture. Pre-capture or Dapr-only work
-cannot be reconstructed from an acknowledgement, guessed reviewer, default
-budget, or current workflow status. `legacyCoverage` remains `NotEstablished`,
-including when every request in a selected batch has been applied. Repeating
-recovery does not claim exactly-once paid model calls; the current deterministic
-maintenance implementation does not establish that guarantee for future providers.
+The first poll after startup checks PostgreSQL for older archived or processing
+sources and pending review or supported maintenance receipts. It queues missing
+jobs for that work. Sources with candidates awaiting human review remain ready
+for a decision. A deleted source makes its pending reviews obsolete. Recovery
+uses the captured request identity and payload, including reviewer, scope and
+maintenance budget. Work that was recorded only in the former Dapr runtime
+cannot be reconstructed from PostgreSQL, so `legacyCoverage` remains
+`NotEstablished`.
 
 ## Bounded local request
 
-Use the worker's `POST /internal/recovery/accepted-work` only in an explicitly
+Use the API's `POST /internal/recovery/accepted-work` only in an explicitly
 selected, authorized local environment. The route checks the remote address is
 loopback; it does not establish authenticated owner authority. Do not expose or
 proxy it to untrusted callers. There is no companion recovery route or additional
@@ -74,9 +66,9 @@ persisted conflicting requests for that project at or below the cutoff, includin
 conflicts recorded by earlier calls; it is not a sum or an invocation-only count.
 
 - `applied` means matching durable database effects were established.
-- `queued` means dispatch returned but application was not yet established.
+- `queued` means the request was queued in PostgreSQL and application is still pending.
 - `obsolete` means a source deletion made the review inapplicable.
-- `conflicts` means a request, runtime payload or effect could not safely agree.
+- `conflicts` means captured request or effect evidence conflicted.
 - `incompleteReasons` preserves limits such as missing targets, unsupported
   versions, runtime unavailability or uncertain dispatch, pending application,
   concurrent capture and unestablished legacy coverage.
@@ -90,17 +82,12 @@ conflict and incomplete reasons before treating captured work as recovered.
 
 ## Backup and acceptance boundary
 
-A PostgreSQL snapshot can contain captured requests and applied effects, but
-excludes Dapr queue/history state. The backup manifest remains
-`CommittedDatabaseDataOnly` with `workflowRecovery: "NotEstablished"`; the
-backup and restore scripts neither activate the application nor call recovery.
-Later commits, corrections, deletions and tombstones are outside an older
-snapshot. Running this operation against a separately authorized environment
-does not recover those later changes or certify schema compatibility, deployment
-configuration, external evidence, legacy coverage or full application readiness.
+A PostgreSQL snapshot includes committed jobs, captured requests and effects.
+The [backup and inspection restore](backup-restore.md) procedure leaves the
+restored jobs idle. Later commits, corrections, deletions and tombstones remain
+outside an older snapshot.
 
 Implementation references: [request contracts](../src/MemoryWorkbench.Persistence/AcceptedWorkRequest.cs),
 [capture and reconciliation](../src/MemoryWorkbench.Persistence/AcceptedWorkRepository.cs),
-[bounded recovery](../src/MemoryWorkbench.Worker/AcceptedWorkRecovery.cs),
-[runtime gateway](../src/MemoryWorkbench.Worker/AcceptedWorkWorkflowGateway.cs),
-and [worker routes](../src/MemoryWorkbench.Worker/Program.cs).
+[PostgreSQL queue](../src/MemoryWorkbench.Persistence/DurableJobQueue.cs),
+and [bounded recovery](../src/MemoryWorkbench.Api/Jobs/AcceptedWorkRecovery.cs).

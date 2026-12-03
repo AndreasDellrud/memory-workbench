@@ -112,14 +112,14 @@ public sealed partial class CompanionAccessTests
         using var originalClient = AuthorizedClient(original);
         var submission = Observation(original.Project, "retained");
         using var stored = await originalClient.PostAsJsonAsync("/api/memory/submissions", submission, Json);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, stored.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, stored.StatusCode);
         var sourceB = submission with
         {
             SubmissionId = "retained-b",
             Evidence = submission.Evidence with { SourceId = "source-b" }
         };
         using var storedB = await originalClient.PostAsJsonAsync("/api/memory/submissions", sourceB, Json);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, storedB.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, storedB.StatusCode);
         using var originalContext = await originalClient.GetAsync("/api/context?project=" + original.Project);
         Assert.Equal(HttpStatusCode.OK, originalContext.StatusCode);
 
@@ -132,7 +132,7 @@ public sealed partial class CompanionAccessTests
         Assert.Equal("", await context.Content.ReadAsStringAsync());
         Assert.Equal("", await retry.Content.ReadAsStringAsync());
         using var stillAllowed = await narrowedClient.PostAsJsonAsync("/api/memory/submissions", submission, Json);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, stillAllowed.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, stillAllowed.StatusCode);
 
         await using var revoked = new CompanionApp(project: original.Project,
             configureSettings: settings => settings["CompanionAccess:Grants:0:TokenSha256"] = new string('f', 64));

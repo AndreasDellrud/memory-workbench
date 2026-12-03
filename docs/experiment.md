@@ -1,5 +1,8 @@
 # First milestone experiment record
 
+This record describes the historical Aspire/Dapr/Marten experiment. See the
+[current runtime and local setup](../README.md#run-locally) after `mwb-ea7.6.4`.
+
 ## Scope and owner correction
 
 Andreas clarified that Aspire, Dapr, and Marten are required experiment

@@ -6,7 +6,7 @@ namespace MemoryWorkbench.Persistence;
 public sealed class AcceptedWorkRepository(IDocumentStore store)
 {
     // The short database-only critical section serializes capture and phase bookkeeping.
-    // No Dapr/network calls are made while holding it. Review paths take the source lock first.
+    // Review paths take the source lock before the accepted-work lock.
     internal static async Task BeginCaptureAsync(IDocumentSession session, CancellationToken cancellationToken)
     {
         await session.BeginTransactionAsync(cancellationToken);
@@ -28,6 +28,12 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
         return generation.Value + 1;
     }
 
+    public async Task<AcceptedReviewRequest?> GetReviewAsync(string id, CancellationToken cancellationToken)
+    {
+        await using var session = store.QuerySession();
+        return await session.LoadAsync<AcceptedReviewRequest>(id, cancellationToken);
+    }
+
     public async Task<AcceptedReviewRequest> AcceptReviewAsync(
         string archiveId, string candidateId, ReviewDecision decision, string reviewer, CancellationToken cancellationToken)
     {
@@ -42,7 +48,7 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
         var candidate = await session.LoadAsync<KnowledgeCandidate>(candidateId, cancellationToken);
         if (candidate?.ArchiveId != archiveId) throw new CandidateNotFoundException(candidateId);
         var ingestion = await session.LoadAsync<IngestionRecord>(archiveId, cancellationToken)
-            ?? throw new InvalidOperationException("The candidate source has no ingestion record.");
+            ?? throw new SourceCatalogueIncompleteException(archiveId);
         var id = AcceptedReviewRequest.RequestId(archiveId, candidateId);
         var normalizedReviewer = reviewer.Trim();
         var hash = AcceptedWorkIdentity.Hash(new { archiveId, candidateId, decision, reviewer = normalizedReviewer });
@@ -50,6 +56,11 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
         if (existing is not null)
         {
             if (existing.PayloadSha256 != hash) throw new AcceptedWorkConflictException(id);
+            if (existing.State == AcceptedWorkState.Pending)
+            {
+                await DurableJobQueue.EnqueueAsync(session, DurableJob.ForReview(existing), cancellationToken);
+                await session.SaveChangesAsync(cancellationToken);
+            }
             return existing;
         }
         if (candidate.ReviewDecision != ReviewDecision.Pending
@@ -78,6 +89,8 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
             State = alreadyApplied ? AcceptedWorkState.Applied : AcceptedWorkState.Pending
         };
         session.Insert(request);
+        if (request.State == AcceptedWorkState.Pending)
+            await DurableJobQueue.EnqueueAsync(session, DurableJob.ForReview(request), cancellationToken);
         await session.SaveChangesAsync(cancellationToken);
         return request;
     }
@@ -107,7 +120,10 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
         var existing = await session.LoadAsync<AcceptedMaintenanceRequest>(id, cancellationToken);
         if (existing is not null)
         {
-            if (existing.PayloadSha256 != hash) throw new AcceptedWorkConflictException(id);
+            if (existing.PayloadSha256 != hash || existing.State == AcceptedWorkState.Conflict)
+                throw new AcceptedWorkConflictException(id);
+            if (existing.State == AcceptedWorkState.Pending)
+                await DurableJobQueue.EnqueueAsync(session, DurableJob.ForMaintenance(existing), cancellationToken);
             return existing;
         }
         var request = new AcceptedMaintenanceRequest
@@ -132,6 +148,8 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
         if (curator is not null && verifier is not null)
             request = request with { State = AcceptedWorkState.Applied };
         session.Insert(request);
+        if (request.State == AcceptedWorkState.Pending)
+            await DurableJobQueue.EnqueueAsync(session, DurableJob.ForMaintenance(request), cancellationToken);
         return request;
     }
 

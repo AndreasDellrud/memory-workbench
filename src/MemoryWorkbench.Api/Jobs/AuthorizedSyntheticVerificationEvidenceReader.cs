@@ -4,7 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using MemoryWorkbench.Core;
 
-namespace MemoryWorkbench.Worker;
+namespace MemoryWorkbench.Api.Jobs;
 
 public interface IVerificationEvidenceReader
 {
@@ -20,7 +20,7 @@ public sealed class AuthorizedSyntheticVerificationEvidenceReader : IVerificatio
     public const string SourceType = "memory-workbench-synthetic-verification-v1";
     public const string VerifierIdentity = "authorized-synthetic-fixture-verifier/v1";
     public const string VerifierPolicyVersion = "authorized-synthetic-fixture-policy/v1";
-    private const string ResourceName = "MemoryWorkbench.Worker.Verification.authorized-synthetic-evidence.json";
+    private const string ResourceName = "MemoryWorkbench.Api.Jobs.Verification.authorized-synthetic-evidence.json";
     private const int MaximumArtifactBytes = 64 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {

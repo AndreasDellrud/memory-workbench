@@ -21,15 +21,15 @@ public sealed partial class CompanionAccessTests
     [Fact]
     public async Task Metrics_observe_real_auth_failure_and_generic_server_failure_without_content()
     {
-        await using var app = new CompanionApp(failRepository: true);
+        await using var app = new CompanionApp(failRepository: true, configureSettings: UseUnavailableDatabase);
         using var client = app.CreateClient();
         using var capture = new MetricCapture(app.Services.GetRequiredService<IMeterFactory>());
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/context?project=sentinel-private-project")).StatusCode);
         client.DefaultRequestHeaders.Authorization = new("Bearer", Token);
         Assert.Equal(HttpStatusCode.Forbidden, (await client.GetAsync("/sentinel-private-path?secret=sentinel-private-query")).StatusCode);
         Assert.Equal(HttpStatusCode.InternalServerError, (await client.GetAsync("/api/context?project=" + app.Project)).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
-        Assert.Equal(new[] { "denied", "denied", "server_error", "success" }, capture.Values.Where(v => v.Name == "mwb.http.requests").Select(v => v.Tags["result"]));
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/health")).StatusCode);
+        Assert.Equal(new[] { "denied", "denied", "server_error", "server_error" }, capture.Values.Where(v => v.Name == "mwb.http.requests").Select(v => v.Tags["result"]));
         Assert.All(capture.Values, v =>
         {
             Assert.Equal(new[] { "operation", "result" }, v.Tags.Keys.Order());
@@ -45,15 +45,19 @@ public sealed partial class CompanionAccessTests
     {
         await using var app = new CompanionApp(configureSettings: settings =>
         {
+            UseUnavailableDatabase(settings);
             settings["Metrics:Enabled"] = "true";
             settings["Metrics:Endpoint"] = "http://127.0.0.1:1/v1/metrics";
         });
         using var client = app.CreateClient();
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/health")).StatusCode);
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/context?project=sentinel")).StatusCode);
         Assert.False(app.Services.GetRequiredService<MeterProvider>().ForceFlush(5_000));
-        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (await client.GetAsync("/health")).StatusCode);
     }
+
+    private static void UseUnavailableDatabase(Dictionary<string, string?> settings) =>
+        settings["ConnectionStrings:workbench"] = "Host=127.0.0.1;Port=1;Database=unavailable;Username=unused;Timeout=1";
 
     [PostgreSqlFact]
     public async Task Metrics_count_submission_retries_and_conflicts_as_requests()
@@ -65,11 +69,12 @@ public sealed partial class CompanionAccessTests
         using var first = await client.PostAsJsonAsync("/api/memory/submissions", submission, Json);
         using var retry = await client.PostAsJsonAsync("/api/memory/submissions", submission, Json);
         using var conflict = await client.PostAsJsonAsync("/api/memory/submissions", submission with { Text = "sentinel changed content" }, Json);
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, first.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, first.StatusCode);
         Assert.Equal(first.StatusCode, retry.StatusCode);
         Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
-        Assert.Equal(new[] { "server_error", "server_error", "conflict" }, capture.Values.Where(v => v.Name == "mwb.http.requests").Select(v => v.Tags["result"]));
-        Assert.All(capture.Values, v => Assert.Equal("memory_submit", v.Tags["operation"]));
+        Assert.Equal(new[] { "accepted", "accepted", "conflict" }, capture.Values.Where(v => v.Name == "mwb.http.requests").Select(v => v.Tags["result"]));
+        Assert.All(capture.Values.Where(v => v.Name.StartsWith("mwb.http.", StringComparison.Ordinal)),
+            v => Assert.Equal("memory_submit", v.Tags["operation"]));
     }
 }
 
@@ -87,7 +92,7 @@ public sealed class MetricsConfigurationTests
             ["Metrics:Endpoint"] = "sentinel-invalid",
             ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://127.0.0.1:1"
         });
-        builder.AddWorkbenchMetrics(worker: false);
+        builder.AddWorkbenchMetrics();
         using var host = builder.Build();
         Assert.Null(host.Services.GetService<MeterProvider>());
     }
@@ -101,16 +106,15 @@ public sealed class MetricsConfigurationTests
         var builder = Host.CreateApplicationBuilder();
         builder.Configuration["Metrics:Enabled"] = "true";
         builder.Configuration["Metrics:Endpoint"] = endpoint;
-        var error = Assert.Throws<InvalidOperationException>(() => builder.AddWorkbenchMetrics(false));
+        var error = Assert.Throws<InvalidOperationException>(() => builder.AddWorkbenchMetrics());
         Assert.DoesNotContain("sentinel", error.Message);
         Assert.DoesNotContain("secret", error.Message);
     }
 
-    [Theory]
-    [InlineData(false, "memory-workbench-api")]
-    [InlineData(true, "memory-workbench-worker")]
-    public async Task Export_is_metrics_only_with_fixed_resource_and_headers(bool worker, string service)
+    [Fact]
+    public async Task Export_is_metrics_only_with_fixed_resource_and_headers()
     {
+        const string service = "memory-workbench-api";
         var transport = new CaptureTransport();
         var builder = Host.CreateApplicationBuilder();
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
@@ -121,7 +125,7 @@ public sealed class MetricsConfigurationTests
             ["OTEL_EXPORTER_OTLP_HEADERS"] = "private=sentinel-header",
             ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://127.0.0.1:1"
         });
-        builder.AddWorkbenchMetrics(worker);
+        builder.AddWorkbenchMetrics();
         // Aspire integrations may merge their own meter subscriptions into this provider.
         builder.Services.AddOpenTelemetry().WithMetrics(metrics => metrics.AddMeter("Npgsql"));
         builder.Services.AddHttpClient("OtlpMetricExporter").ConfigurePrimaryHttpMessageHandler(() => transport);
