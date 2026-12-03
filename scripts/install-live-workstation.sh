@@ -52,6 +52,8 @@ else
   docker start "$container" >/dev/null
 fi
 
+allowed_hosts=${MEMORY_WORKBENCH_ALLOWED_HOSTS:-"localhost;*.localhost;127.0.0.1;[::1]"}
+
 cat >"$state_dir/config.env" <<EOF
 ConnectionStrings__workbench=Host=127.0.0.1;Port=${pg_port};Database=workbench;Username=postgres;Password=${pg_password}
 Metrics__Enabled=true
@@ -64,7 +66,7 @@ ASPNETCORE_ENVIRONMENT=Production
 DOTNET_ENVIRONMENT=Production
 DOTNET_ROOT=${dotnet_root}
 DOTNET_CLI_TELEMETRY_OPTOUT=1
-AllowedHosts=localhost;memory.localhost;127.0.0.1;[::1]
+AllowedHosts=${allowed_hosts}
 EOF
 chmod 0600 "$state_dir/config.env"
 
