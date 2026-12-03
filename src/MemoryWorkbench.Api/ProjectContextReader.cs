@@ -16,8 +16,11 @@ public sealed class ProjectContextReader(
     WorkbenchRepository repository,
     AgentMemoryRepository memoryRepository,
     ProjectContextComposer composer,
+    RetrievalStatisticsWorker statistics,
     IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> jsonOptions)
 {
+    internal void RecordSuccess(ProjectKnowledgeContext context) => statistics.Enqueue(context);
+
     public Task<ProjectContextReadResult> ReadAsync(
         string? project,
         CompanionGrant? grant,
@@ -50,8 +53,9 @@ public sealed class ProjectContextReader(
 
         var context = composer.Compose(scope.Key, candidates, memories);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(context, jsonOptions.Value.SerializerOptions);
-        return grant is not null && bytes.Length > CompanionAccess.MaximumContextBytes
-            ? new(StatusCodes.Status413PayloadTooLarge)
-            : new(StatusCodes.Status200OK, context, bytes);
+        if (grant is not null && bytes.Length > CompanionAccess.MaximumContextBytes)
+            return new(StatusCodes.Status413PayloadTooLarge);
+
+        return new(StatusCodes.Status200OK, context, bytes);
     }
 }

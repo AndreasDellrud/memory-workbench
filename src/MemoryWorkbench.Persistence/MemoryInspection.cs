@@ -16,7 +16,11 @@ public sealed record MemoryScopeSummary(
     long DuplicateCount,
     long PendingCount,
     long ExcludedCount,
-    DateTimeOffset LatestSubmittedAtUtc);
+    DateTimeOffset? LatestSubmittedAtUtc,
+    long RetrievalCount = 0,
+    long HitCount = 0,
+    long AbstentionCount = 0,
+    DateTimeOffset? LastRetrievedAtUtc = null);
 
 public sealed record MemoryInspectionQuery(
     string? Project,
@@ -61,19 +65,40 @@ public sealed class MemoryInspection(IDocumentStore store)
             })
             .ToListAsync(cancellationToken);
 
-        return rows.GroupBy(row => row.Project, StringComparer.Ordinal).Select(group =>
+        var reads = (await session.Query<RetrievalStatistics>()
+            .Where(stats => stats.Scope != null)
+            .ToListAsync(cancellationToken))
+            .ToDictionary(stats => stats.Scope!, StringComparer.Ordinal);
+        var lifecycleByScope = rows.ToLookup(row => row.Project, StringComparer.Ordinal);
+
+        return lifecycleByScope.Select(group => group.Key).Union(reads.Keys, StringComparer.Ordinal).Select(scope =>
         {
+            var group = lifecycleByScope[scope];
             var counts = group.ToDictionary(row => row.Lifecycle, row => row.Count);
             var total = group.Sum(row => row.Count);
             var active = counts.GetValueOrDefault(MemoryLifecycle.Active);
-            return new MemoryScopeSummary(group.Key, MemoryScope.Classify(group.Key), total, active,
+            var stats = reads.GetValueOrDefault(scope);
+            return new MemoryScopeSummary(scope, MemoryScope.Classify(scope), total, active,
                 total - active, counts.GetValueOrDefault(MemoryLifecycle.Stale),
                 counts.GetValueOrDefault(MemoryLifecycle.Disputed), counts.GetValueOrDefault(MemoryLifecycle.Superseded),
                 counts.GetValueOrDefault(MemoryLifecycle.Duplicate), counts.GetValueOrDefault(MemoryLifecycle.Pending),
-                counts.GetValueOrDefault(MemoryLifecycle.Excluded), group.Max(row => row.Latest));
+                counts.GetValueOrDefault(MemoryLifecycle.Excluded), group.Max(row => (DateTimeOffset?)row.Latest),
+                stats?.RetrievalCount ?? 0, stats?.HitCount ?? 0, stats?.AbstentionCount ?? 0, stats?.LastRetrievedAtUtc);
         }).OrderByDescending(scope => scope.LatestSubmittedAtUtc)
             .ThenBy(scope => scope.Project, StringComparer.Ordinal)
             .ToArray();
+    }
+
+    public async Task<IReadOnlyDictionary<string, RetrievalStatistics>> GetMemoryStatisticsAsync(
+        IEnumerable<string> memoryIds, CancellationToken cancellationToken)
+    {
+        var keys = memoryIds.Select(RetrievalStatistics.MemoryKey).ToArray();
+        if (keys.Length == 0)
+            return new Dictionary<string, RetrievalStatistics>();
+
+        await using var session = store.QuerySession();
+        var rows = await session.LoadManyAsync<RetrievalStatistics>(cancellationToken, keys);
+        return rows.ToDictionary(stats => stats.GetMemoryId(), StringComparer.Ordinal);
     }
 
     public async Task<MemoryInspectionPage> SearchAsync(MemoryInspectionQuery filter, CancellationToken cancellationToken)

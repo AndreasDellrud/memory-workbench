@@ -23,6 +23,8 @@ builder.Services.AddSingleton<HandoffComposer>();
 builder.Services.AddSingleton<ProjectContextComposer>();
 builder.Services.AddScoped<AgentMemorySubmissionCoordinator>();
 builder.Services.AddScoped<ProjectContextReader>();
+builder.Services.AddSingleton<RetrievalStatisticsWorker>();
+builder.Services.AddHostedService(services => services.GetRequiredService<RetrievalStatisticsWorker>());
 builder.Services.AddSingleton(companionAccess);
 builder.Services.AddHttpContextAccessor();
 var mcp = builder.Services.AddMcpServer()
@@ -122,6 +124,8 @@ app.MapGet("/api/context", async (
     }
 
     var result = await reader.ReadAsync(rawScope, CompanionAccess.Grant(httpContext), cancellationToken);
+    if (result.Context is { } context)
+        reader.RecordSuccess(context);
     return result.StatusCode switch
     {
         StatusCodes.Status200OK => Results.Bytes(result.Json!, "application/json"),
@@ -186,10 +190,17 @@ app.MapGet("/api/memory", async (
 app.MapGet("/api/memory/{memoryId}", async (
     string memoryId,
     AgentMemoryRepository repository,
+    MemoryInspection inspection,
+    Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json,
     CancellationToken cancellationToken) =>
 {
     var memory = await repository.GetAsync(memoryId, cancellationToken);
-    return memory is null ? Results.NotFound() : Results.Ok(memory);
+    if (memory is null)
+        return Results.NotFound();
+
+    var statistics = await inspection.GetMemoryStatisticsAsync([memoryId], cancellationToken);
+    return Results.Ok(MemoryInspectionEndpoints.WithStatistics(memory, statistics.GetValueOrDefault(memoryId),
+        json.Value.SerializerOptions));
 });
 
 app.MapGet("/api/memory/{memoryId}/history", async (

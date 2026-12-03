@@ -327,6 +327,10 @@
     .scope-name { font-family: var(--font-mono); font-size: 12px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .scope-path { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); padding-left: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .scope-count { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); flex-shrink: 0; margin-top: 2px; }
+    .read-stats { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--text-muted); font-size: 11.5px; }
+    .overview-read-stats { margin-top: 12px; }
+    .scope-main .read-stats { padding-left: 12px; gap: 2px 8px; }
+    .memory-card .read-stats { margin-top: 8px; }
     .scope-msg { padding: 4px 8px; font-size: 11.5px; color: var(--text-muted); }
 
     /* Center Stream */
@@ -900,6 +904,7 @@
             <span id="kpi-scopes" class="kpi-value sm">—</span>
           </button>
         </div>
+        <div id="overview-read-stats" class="overview-read-stats" aria-label="All scopes retrieval statistics"></div>
       </section>
 
       <!-- 3-Pane Master-Detail Workspace -->
@@ -1408,6 +1413,21 @@
         }
       }
 
+      function readIndicators(stats) {
+        const indicators = el('span', 'read-stats');
+        indicators.append(el('span', '', `Reads ${numFmt.format(stats.retrievalCount ?? 0)}`));
+        if (stats.hitCount !== undefined) {
+          const hits = el('span', '', `Hits ${numFmt.format(stats.hitCount)}`);
+          hits.title = `${numFmt.format(stats.abstentionCount)} abstentions`;
+          indicators.append(hits);
+        }
+        const timestamp = stats.lastRetrievedAtUtc;
+        const last = el('span', '', `Last read ${timestamp ? formatRelative(timestamp) : '—'}`);
+        if (timestamp) last.title = formatExactTime(timestamp);
+        indicators.append(last);
+        return indicators;
+      }
+
       /* ---------------- SCOPES & KPI OVERVIEW ---------------- */
       async function loadOverview() {
         overviewCtrl?.abort();
@@ -1426,6 +1446,14 @@
           const nonCurrent = scopes.reduce((s, x) => s + x.nonCurrentCount, 0);
           const projectCount = scopes.filter(x => x.scopeKind === 'Project').length;
           const ownerCount = scopes.filter(x => x.scopeKind === 'Owner').length;
+          const reads = scopes.reduce((all, scope) => ({
+            retrievalCount: all.retrievalCount + scope.retrievalCount,
+            hitCount: all.hitCount + scope.hitCount,
+            abstentionCount: all.abstentionCount + scope.abstentionCount,
+            lastRetrievedAtUtc: Date.parse(scope.lastRetrievedAtUtc) > (Date.parse(all.lastRetrievedAtUtc) || 0)
+              ? scope.lastRetrievedAtUtc : all.lastRetrievedAtUtc
+          }), { retrievalCount: 0, hitCount: 0, abstentionCount: 0, lastRetrievedAtUtc: null });
+          $('#overview-read-stats').replaceChildren(readIndicators(reads));
 
           $('#kpi-total').textContent = numFmt.format(total);
           $('#kpi-active').textContent = numFmt.format(active);
@@ -1493,6 +1521,7 @@
           main.append(el('span', 'scope-path', scope.project));
         }
 
+        main.append(readIndicators(scope));
         const count = el('span', 'scope-count', numFmt.format(scope.activeCount));
         btn.append(main, count);
         btn.onclick = () => {
@@ -1559,15 +1588,15 @@
           $('#memory-pager').hidden = page.offset === 0 && !hasMore;
 
           if (!state.inspectorClosed) {
-            const stillPresent = state.selectedMemoryId && page.items.some(m => m.id === state.selectedMemoryId);
-            if (!stillPresent) {
-              if (page.items.length > 0) {
-                selectMemory(page.items[0]);
-              } else {
-                state.selectedMemoryId = null;
-                state.selectedMemory = null;
-                $('#memory-inspector').hidden = true;
-              }
+            const selected = page.items.find(m => m.id === state.selectedMemoryId);
+            if (selected) {
+              $('#memory-inspector .read-stats')?.replaceWith(readIndicators(selected));
+            } else if (page.items.length > 0) {
+              selectMemory(page.items[0]);
+            } else {
+              state.selectedMemoryId = null;
+              state.selectedMemory = null;
+              $('#memory-inspector').hidden = true;
             }
           }
 
@@ -1656,7 +1685,7 @@
           header.append(pills, time);
 
           const claim = el('p', 'card-claim', item.text);
-          card.append(header, claim);
+          card.append(header, claim, readIndicators(item));
 
           const rel = getRelationInfo(item);
           if (rel && rel.targetId) {
@@ -1754,7 +1783,7 @@
           el('span', authorityPillClass(item.authority), item.authority),
           el('span', verificationPillClass(item.verification), item.verification)
         );
-        header.append(idRow, badgeRow);
+        header.append(idRow, badgeRow, readIndicators(item));
 
         // Body
         const body = el('div', 'inspector-body');

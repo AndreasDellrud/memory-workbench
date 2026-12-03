@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text.Json;
 using Marten;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 using Xunit;
 
 namespace MemoryWorkbench.Api.Tests;
@@ -154,6 +156,98 @@ public sealed partial class CompanionAccessTests
         Assert.Equal(ownerActive.Id, mcpMemory.GetProperty("id").GetString());
         var mcpPartial = await ReadContext(mcp, key);
         Assert.True(mcpPartial.StructuredContent!.Value.GetProperty("abstained").GetBoolean());
+
+        var reads = await WaitForReadsAsync(key, 2);
+        AssertReadCounts(reads, 2, 0, 2);
+        Assert.Equal(0, reads.TotalCount);
+        Assert.Null(reads.LatestSubmittedAtUtc);
+        AssertReadCounts(await WaitForReadsAsync(project, 1), 1, 1, 0);
+        AssertReadCounts(await WaitForReadsAsync(owner, 1), 1, 1, 0);
+
+        // A later concurrent batch must increment the same scope and memory without losing reads.
+        var responses = await Task.WhenAll(Enumerable.Range(0, 8)
+            .Select(_ => client.GetFromJsonAsync<ProjectKnowledgeContext>("/api/context?scope=" + encoded, Json)));
+        Assert.All(responses, response => Assert.False(response!.Abstained));
+        var projectReads = await WaitForReadsAsync(project, 9);
+        AssertReadCounts(projectReads, 9, 9, 0);
+
+        var statsPage = await client.GetFromJsonAsync<JsonElement>("/api/memory/search?q=" + key);
+        var items = statsPage.GetProperty("items").EnumerateArray().ToArray();
+        foreach (var item in items)
+        {
+            var id = item.GetProperty("id").GetString();
+            Assert.Equal(id == active.Id ? 9 : id == ownerActive.Id ? 1 : 0,
+                item.GetProperty("retrievalCount").GetInt64());
+            var lastRead = item.GetProperty("lastRetrievedAtUtc");
+            if (id == active.Id)
+                Assert.Equal(projectReads.LastRetrievedAtUtc, lastRead.GetDateTimeOffset());
+            else if (id == ownerActive.Id)
+                Assert.True(lastRead.GetDateTimeOffset() >= now);
+            else
+                Assert.Equal(JsonValueKind.Null, lastRead.ValueKind);
+        }
+
+        var detail = await client.GetFromJsonAsync<JsonElement>("/api/memory/" + active.Id);
+        Assert.Equal(9, detail.GetProperty("retrievalCount").GetInt64());
+        Assert.Equal(projectReads.LastRetrievedAtUtc, detail.GetProperty("lastRetrievedAtUtc").GetDateTimeOffset());
+
+        var failingScope = "fail-stats-" + key;
+        var constraint = "fail_stats_" + key;
+        var dataSource = services.ServiceProvider.GetRequiredService<NpgsqlDataSource>();
+        await using var reject = dataSource.CreateCommand($"""
+            alter table memory_workbench.mt_doc_retrievalstatistics add constraint {constraint}
+            check ((data ->> 'Scope') is distinct from '{failingScope}') not valid
+            """);
+        await reject.ExecuteNonQueryAsync();
+        try
+        {
+            // Only the telemetry insert fails. Both context transports still return ordinary abstentions.
+            var failedWriteRead = (await client.GetFromJsonAsync<ProjectKnowledgeContext>(
+                "/api/context?scope=" + failingScope, Json))!;
+            Assert.True(failedWriteRead.Abstained);
+            var failedMcpWriteRead = await ReadContext(mcp, failingScope);
+            Assert.False(failedMcpWriteRead.IsError ?? false);
+            Assert.True(failedMcpWriteRead.StructuredContent!.Value.GetProperty("abstained").GetBoolean());
+
+            // A later queued read confirms that the writer continued after both failures.
+            Assert.False((await client.GetFromJsonAsync<ProjectKnowledgeContext>(
+                "/api/context?scope=" + encoded, Json))!.Abstained);
+            AssertReadCounts(await WaitForReadsAsync(project, 10), 10, 10, 0);
+            var afterFailure = (await client.GetFromJsonAsync<MemoryScopeSummary[]>("/api/memory/scopes", Json))!;
+            Assert.DoesNotContain(afterFailure, summary => summary.Project == failingScope);
+        }
+        finally
+        {
+            await using var remove = dataSource.CreateCommand($"""
+                alter table memory_workbench.mt_doc_retrievalstatistics drop constraint {constraint}
+                """);
+            await remove.ExecuteNonQueryAsync();
+        }
+
+
+        async Task<MemoryScopeSummary> WaitForReadsAsync(string scope, long count)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (true)
+            {
+                var current = (await client.GetFromJsonAsync<MemoryScopeSummary[]>(
+                    "/api/memory/scopes", Json, timeout.Token))!;
+                if (current.SingleOrDefault(summary => summary.Project == scope) is { } result
+                    && result.RetrievalCount >= count)
+                    return result;
+
+                await Task.Delay(50, timeout.Token);
+            }
+        }
+
+        void AssertReadCounts(MemoryScopeSummary stats, long reads, long hits, long abstentions)
+        {
+            Assert.Equal(reads, stats.RetrievalCount);
+            Assert.Equal(hits, stats.HitCount);
+            Assert.Equal(abstentions, stats.AbstentionCount);
+            Assert.InRange(stats.LastRetrievedAtUtc!.Value, now, DateTimeOffset.UtcNow);
+        }
+
 
         AgentMemoryRecord Record(string scope, string id, MemoryLifecycle lifecycle, int seconds) =>
             AgentMemoryFactory.Create(Observation(scope, id), now.AddSeconds(seconds).AddTicks(-(now.Ticks % 10)))

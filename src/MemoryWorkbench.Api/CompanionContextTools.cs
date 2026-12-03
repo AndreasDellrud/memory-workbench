@@ -43,8 +43,11 @@ public sealed class CompanionContextTools(ProjectContextReader reader, IHttpCont
                 Id = request.JsonRpcRequest.Id,
                 Result = JsonSerializer.SerializeToNode(response, McpJsonUtilities.DefaultOptions)
             };
-            return JsonSerializer.SerializeToUtf8Bytes(envelope, McpJsonUtilities.DefaultOptions).Length > CompanionAccess.MaximumContextBytes - 1024
-                ? Failure(413) : response;
+            if (JsonSerializer.SerializeToUtf8Bytes(envelope, McpJsonUtilities.DefaultOptions).Length > CompanionAccess.MaximumContextBytes - 1024)
+                return Failure(413);
+
+            reader.RecordSuccess(result.Context!);
+            return response;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch { return Failure(500); }

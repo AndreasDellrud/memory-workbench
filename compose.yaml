@@ -1,0 +1,30 @@
+services:
+  workbench:
+    image: ${MWB_IMAGE:-memory-workbench:local}
+    build: .
+    ports:
+      - "127.0.0.1:${MWB_PORT:-5117}:5117"
+    environment:
+      ConnectionStrings__workbench: "Host=postgres;Database=workbench;Username=workbench;Password=${MWB_POSTGRES_PASSWORD:-workbench-local}"
+      SemanticCurator__Enabled: "${MWB_SEMANTIC_CURATOR_ENABLED:-false}"
+      Metrics__Enabled: "${MWB_METRICS_ENABLED:-false}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18.3
+    environment:
+      POSTGRES_DB: workbench
+      POSTGRES_USER: workbench
+      POSTGRES_PASSWORD: "${MWB_POSTGRES_PASSWORD:-workbench-local}"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "workbench", "-d", "workbench"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  postgres-data:

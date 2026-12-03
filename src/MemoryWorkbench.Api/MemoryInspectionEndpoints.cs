@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Options;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
 
@@ -22,13 +25,32 @@ internal static class MemoryInspectionEndpoints
         inspection.MapGet("/scopes", async (MemoryInspection reader, CancellationToken cancellationToken) =>
             Results.Ok(await reader.GetScopesAsync(cancellationToken)));
 
-        inspection.MapGet("/search", async (HttpRequest request, MemoryInspection reader, CancellationToken cancellationToken) =>
+        inspection.MapGet("/search", async (HttpRequest request, MemoryInspection reader,
+            IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> json, CancellationToken cancellationToken) =>
         {
             if (!TryParseSearch(request.Query, out var filter, out var error))
                 return Results.BadRequest(new { error });
 
-            return Results.Ok(await reader.SearchAsync(filter!, cancellationToken));
+            var page = await reader.SearchAsync(filter!, cancellationToken);
+            var statistics = await reader.GetMemoryStatisticsAsync(page.Items.Select(memory => memory.Id), cancellationToken);
+            return Results.Ok(new
+            {
+                Items = page.Items.Select(memory => WithStatistics(memory, statistics.GetValueOrDefault(memory.Id),
+                    json.Value.SerializerOptions)).ToArray(),
+                page.TotalCount,
+                page.Limit,
+                page.Offset
+            });
         });
+    }
+
+    internal static JsonObject WithStatistics(
+        AgentMemoryRecord memory, RetrievalStatistics? statistics, JsonSerializerOptions options)
+    {
+        var item = JsonSerializer.SerializeToNode(memory, options)!.AsObject();
+        item["retrievalCount"] = statistics?.RetrievalCount ?? 0;
+        item["lastRetrievedAtUtc"] = statistics?.LastRetrievedAtUtc;
+        return item;
     }
 
     private static bool TryParseSearch(IQueryCollection query, out MemoryInspectionQuery? filter, out string? error)

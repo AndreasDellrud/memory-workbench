@@ -20,9 +20,11 @@ public sealed class ProjectContextTools(
         CancellationToken cancellationToken = default)
     {
         var result = await reader.ReadAsync(project, scopeKind, null, cancellationToken);
-        return result.Context ?? throw new ArgumentException(
+        var context = result.Context ?? throw new ArgumentException(
             result.Error ?? "An exact project or owner/personal scope is required.",
             nameof(project));
+        reader.RecordSuccess(context);
+        return context;
     }
 
     [McpServerTool(Name = "submit_memory_observation", UseStructuredContent = true)]
