@@ -56,6 +56,10 @@ cat >"$state_dir/config.env" <<EOF
 ConnectionStrings__workbench=Host=127.0.0.1;Port=${pg_port};Database=workbench;Username=postgres;Password=${pg_password}
 Metrics__Enabled=true
 Metrics__Endpoint=http://127.0.0.1:4318/v1/metrics
+SemanticCurator__Enabled=true
+SemanticCurator__Provider=agy
+SemanticCurator__Executable=/usr/bin/agy
+SemanticCurator__TimeoutSeconds=30
 ASPNETCORE_ENVIRONMENT=Production
 DOTNET_ENVIRONMENT=Production
 DOTNET_ROOT=${dotnet_root}

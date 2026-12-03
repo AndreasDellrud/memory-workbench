@@ -125,13 +125,14 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         MemoryMaintenanceCommand command,
         MemoryMaintenancePlanner planner,
         CancellationToken cancellationToken) =>
-        RunMaintenanceAsync(command, planner, [], cancellationToken);
+        RunMaintenanceAsync(command, planner, [], cancellationToken, null);
 
     public async Task<MemoryMaintenanceRun> RunMaintenanceAsync(
         MemoryMaintenanceCommand command,
         MemoryMaintenancePlanner planner,
         IReadOnlyList<TrustedVerificationExamination> examinations,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyList<SemanticCuratorAssessment>? semanticAssessments = null)
     {
         var scope = MemoryScope.Parse(command.Project);
         command = command with { Project = scope.Key };
@@ -160,7 +161,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                     .ThenBy(assessment => assessment.Id)
                     .ToListAsync(cancellationToken)
                 : [];
-            var plan = planner.Plan(command, records, examinations, existingAssessments);
+            var plan = planner.Plan(command, records, examinations, existingAssessments, semanticAssessments);
             var completedRun = plan.Run with { CompletedAtUtc = DateTimeOffset.UtcNow };
 
             for (var index = 0; index < plan.Transitions.Count; index++)

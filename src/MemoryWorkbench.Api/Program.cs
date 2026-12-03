@@ -45,6 +45,10 @@ if (companionAccess.Restricted)
 builder.Services.AddSingleton<FixtureCandidateExtractor>();
 builder.Services.AddSingleton<MemoryMaintenancePlanner>();
 builder.Services.AddSingleton<IVerificationEvidenceReader, AuthorizedSyntheticVerificationEvidenceReader>();
+builder.Services.AddSingleton<ISemanticCuratorAdvisor>(services =>
+    CliSemanticCuratorAdvisor.FromConfiguration(
+        builder.Configuration,
+        services.GetService<ILogger<CliSemanticCuratorAdvisor>>()));
 builder.Services.AddScoped<MemoryMaintenanceExecutor>();
 builder.Services.AddScoped<DurableJobProcessor>();
 builder.Services.AddScoped<IAcceptedWorkWorkflowGateway, PostgresAcceptedWorkGateway>();

@@ -53,7 +53,8 @@ public sealed class MemoryMaintenancePlanner
         MemoryMaintenanceCommand command,
         IReadOnlyList<AgentMemoryRecord> records,
         IReadOnlyList<TrustedVerificationExamination>? examinations = null,
-        IReadOnlyList<MemoryVerificationAssessment>? existingAssessments = null)
+        IReadOnlyList<MemoryVerificationAssessment>? existingAssessments = null,
+        IReadOnlyList<SemanticCuratorAssessment>? semanticAssessments = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command.RunId);
         var scope = MemoryScope.Parse(command.Project);
@@ -70,7 +71,9 @@ public sealed class MemoryMaintenancePlanner
         {
             MaintenanceRole.Curator when examinations is { Count: > 0 } =>
                 throw new ArgumentException("Curator maintenance cannot apply verifier examinations.", nameof(examinations)),
-            MaintenanceRole.Curator => PlanCurator(command, records),
+            MaintenanceRole.Curator => PlanCurator(command, records, semanticAssessments ?? []),
+            MaintenanceRole.Verifier when semanticAssessments is { Count: > 0 } =>
+                throw new ArgumentException("Verifier maintenance cannot apply semantic curator assessments.", nameof(semanticAssessments)),
             MaintenanceRole.Verifier => PlanVerifier(
                 command,
                 records,
@@ -82,9 +85,13 @@ public sealed class MemoryMaintenancePlanner
 
     private static MemoryMaintenancePlan PlanCurator(
         MemoryMaintenanceCommand command,
-        IReadOnlyList<AgentMemoryRecord> records)
+        IReadOnlyList<AgentMemoryRecord> records,
+        IReadOnlyList<SemanticCuratorAssessment> semanticAssessments)
     {
         var working = records.ToDictionary(record => record.Id, StringComparer.Ordinal);
+        var semanticByPendingId = semanticAssessments
+            .GroupBy(assessment => assessment.PendingMemoryId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var eligible = records
             .Where(record => string.Equals(record.Project, command.Project, StringComparison.Ordinal))
             .Where(record => record.Lifecycle == MemoryLifecycle.Pending
@@ -143,6 +150,13 @@ public sealed class MemoryMaintenancePlanner
                     };
                     reason = $"Exact normalized content duplicates retained memory '{duplicate.Id}'.";
                 }
+                else if (record.Kind == AgentMemoryKind.Observation
+                    && semanticByPendingId.TryGetValue(record.Id, out var semantic)
+                    && TryCurateSemanticObservation(record, semantic, command, working, transitions, out var semanticUpdated, out var semanticReason))
+                {
+                    updated = semanticUpdated;
+                    reason = semanticReason;
+                }
                 else
                 {
                     updated = record with
@@ -159,6 +173,122 @@ public sealed class MemoryMaintenancePlanner
         }
 
         return BuildPlan(command, eligible.Length, transitions, []);
+    }
+
+    private static bool TryCurateSemanticObservation(
+        AgentMemoryRecord record,
+        SemanticCuratorAssessment assessment,
+        MemoryMaintenanceCommand command,
+        IDictionary<string, AgentMemoryRecord> working,
+        ICollection<MemoryRecordTransition> transitions,
+        out AgentMemoryRecord updated,
+        out string reason)
+    {
+        updated = record;
+        reason = string.Empty;
+
+        if (assessment.Relation == SemanticCuratorRelation.Distinct
+            || string.IsNullOrWhiteSpace(assessment.TargetMemoryId)
+            || string.Equals(assessment.TargetMemoryId, record.Id, StringComparison.Ordinal)
+            || !working.TryGetValue(assessment.TargetMemoryId, out var target)
+            || !string.Equals(target.Project, record.Project, StringComparison.Ordinal)
+            || target.Lifecycle is not (MemoryLifecycle.Active or MemoryLifecycle.Disputed)
+            || target.Kind is not (AgentMemoryKind.Observation or AgentMemoryKind.Correction))
+        {
+            return false;
+        }
+
+        var detail = string.IsNullOrWhiteSpace(assessment.Rationale)
+            ? $"Classified by {assessment.AdvisorIdentity}."
+            : $"{assessment.Rationale} ({assessment.AdvisorIdentity})";
+
+        switch (assessment.Relation)
+        {
+            case SemanticCuratorRelation.SemanticDuplicate:
+                updated = record with
+                {
+                    Lifecycle = MemoryLifecycle.Duplicate,
+                    DuplicateOfMemoryId = target.Id,
+                    LastCuratorRunId = command.RunId
+                };
+                reason = $"Semantic duplicate of retained memory '{target.Id}': {detail}";
+                return true;
+
+            case SemanticCuratorRelation.Contradicts:
+                if (target.Authority != MemoryAuthority.OwnerCorrection && target.Lifecycle == MemoryLifecycle.Active)
+                {
+                    var disputedTarget = target with
+                    {
+                        Lifecycle = MemoryLifecycle.Disputed,
+                        LastCuratorRunId = command.RunId
+                    };
+                    working[target.Id] = disputedTarget;
+                    transitions.Add(new MemoryRecordTransition(
+                        target,
+                        disputedTarget,
+                        $"Marked disputed due to contradiction with observation '{record.Id}': {detail}"));
+                }
+
+                updated = record with
+                {
+                    Lifecycle = MemoryLifecycle.Disputed,
+                    RelatedMemoryId = target.Id,
+                    LastCuratorRunId = command.RunId
+                };
+                reason = target.Authority == MemoryAuthority.OwnerCorrection
+                    ? $"Contradicts owner correction '{target.Id}'; owner correction remains active while this observation is disputed: {detail}"
+                    : $"Contradicts retained memory '{target.Id}'; both claims remain inspectable as disputed: {detail}";
+                return true;
+
+            case SemanticCuratorRelation.Supersedes:
+                if (target.Authority == MemoryAuthority.OwnerCorrection)
+                {
+                    updated = record with
+                    {
+                        Lifecycle = MemoryLifecycle.Disputed,
+                        RelatedMemoryId = target.Id,
+                        LastCuratorRunId = command.RunId
+                    };
+                    reason = $"Semantic curator cannot supersede owner correction '{target.Id}'; retained as disputed: {detail}";
+                    return true;
+                }
+
+                if (target.Verification == MemoryVerification.Supported && record.Verification != MemoryVerification.Supported)
+                {
+                    updated = record with
+                    {
+                        Lifecycle = MemoryLifecycle.Disputed,
+                        RelatedMemoryId = target.Id,
+                        LastCuratorRunId = command.RunId
+                    };
+                    reason = $"Unverified observation cannot supersede verified memory '{target.Id}'; retained as disputed: {detail}";
+                    return true;
+                }
+
+                var supersededTarget = target with
+                {
+                    Lifecycle = MemoryLifecycle.Superseded,
+                    SupersededByMemoryId = record.Id,
+                    LastCuratorRunId = command.RunId
+                };
+                working[target.Id] = supersededTarget;
+                transitions.Add(new MemoryRecordTransition(
+                    target,
+                    supersededTarget,
+                    $"Superseded by newer observation '{record.Id}': {detail}"));
+
+                updated = record with
+                {
+                    Lifecycle = MemoryLifecycle.Active,
+                    RelatedMemoryId = target.Id,
+                    LastCuratorRunId = command.RunId
+                };
+                reason = $"Supersedes older unverified memory '{target.Id}' while remaining unverified: {detail}";
+                return true;
+
+            default:
+                return false;
+        }
     }
 
     private static (AgentMemoryRecord Updated, string Reason) CurateCorrection(

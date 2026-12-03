@@ -9,7 +9,8 @@ public sealed class MemoryMaintenanceExecutor(
     AgentMemoryRepository repository,
     MemoryMaintenancePlanner planner,
     IVerificationEvidenceReader evidenceReader,
-    WorkbenchMetrics metrics)
+    WorkbenchMetrics metrics,
+    ISemanticCuratorAdvisor? semanticAdvisor = null)
 {
     public const int MaximumUnavailableAttemptsPerReport =
         TrustedVerificationPolicy.MaximumUnavailableAttemptsPerReport;
@@ -36,7 +37,56 @@ public sealed class MemoryMaintenanceExecutor(
 
             var startedAtUtc = DateTimeOffset.UtcNow;
             IReadOnlyList<TrustedVerificationExamination> examinations = [];
-            if (role == MaintenanceRole.Verifier)
+            IReadOnlyList<SemanticCuratorAssessment> semanticAssessments = [];
+            if (role == MaintenanceRole.Curator
+                && semanticAdvisor is not null
+                && semanticAdvisor is not NoOpSemanticCuratorAdvisor)
+            {
+                var records = await repository.GetForProjectAsync(scope.Key, cancellationToken);
+                var activeRecords = records
+                    .Where(record => string.Equals(record.Project, scope.Key, StringComparison.Ordinal))
+                    .Where(record => record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed)
+                    .Where(record => record.Kind is AgentMemoryKind.Observation or AgentMemoryKind.Correction)
+                    .ToArray();
+                if (activeRecords.Length > 0)
+                {
+                    var activeObservationTexts = activeRecords
+                        .Where(record => record.Kind == AgentMemoryKind.Observation)
+                        .Select(record => AgentMemoryFactory.CanonicalText(record.Text))
+                        .ToHashSet(StringComparer.Ordinal);
+                    var pendingObservations = records
+                        .Where(record => string.Equals(record.Project, scope.Key, StringComparison.Ordinal))
+                        .Where(record => record.Lifecycle == MemoryLifecycle.Pending
+                            && record.Kind == AgentMemoryKind.Observation
+                            && (record.ValidUntilUtc is null || record.ValidUntilUtc > startedAtUtc))
+                        .OrderBy(record => record.SubmittedAtUtc)
+                        .ThenBy(record => record.Id, StringComparer.Ordinal)
+                        .Take(maxItems)
+                        .Where(record => !activeObservationTexts.Contains(AgentMemoryFactory.CanonicalText(record.Text)))
+                        .Take(SemanticCuratorProtocol.MaximumPendingPerPrompt)
+                        .ToArray();
+                    if (pendingObservations.Length > 0)
+                    {
+                        try
+                        {
+                            semanticAssessments = await semanticAdvisor.AdviseAsync(
+                                scope.Key,
+                                pendingObservations,
+                                activeRecords,
+                                cancellationToken);
+                        }
+                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                        {
+                            throw;
+                        }
+                        catch
+                        {
+                            semanticAssessments = [];
+                        }
+                    }
+                }
+            }
+            else if (role == MaintenanceRole.Verifier)
             {
                 var records = await repository.GetForProjectAsync(scope.Key, cancellationToken);
                 var assessments = await repository.GetVerificationAssessmentsForProjectAsync(scope.Key, cancellationToken);
@@ -101,7 +151,8 @@ public sealed class MemoryMaintenanceExecutor(
                     targetReportMemoryId),
                 planner,
                 examinations,
-                cancellationToken);
+                cancellationToken,
+                semanticAssessments);
             outcome = MaintenanceOutcome.Returned;
             return run;
         }
