@@ -5,6 +5,7 @@ services:
     ports:
       - "127.0.0.1:${MWB_PORT:-5117}:5117"
     environment:
+      AllowedHosts: "${MWB_ALLOWED_HOSTS:-localhost;*.localhost;127.0.0.1;[::1]}"
       ConnectionStrings__workbench: "Host=postgres;Database=workbench;Username=workbench;Password=${MWB_POSTGRES_PASSWORD:-workbench-local}"
       SemanticCurator__Enabled: "${MWB_SEMANTIC_CURATOR_ENABLED:-false}"
       Metrics__Enabled: "${MWB_METRICS_ENABLED:-false}"
