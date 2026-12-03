@@ -7,7 +7,7 @@ using Xunit;
 
 namespace MemoryWorkbench.Persistence.Tests;
 
-public sealed class OwnerScopePersistenceTests
+public sealed partial class OwnerScopePersistenceTests
 {
     [PostgreSqlFact]
     public async Task Owner_and_personal_scopes_support_storage_idempotency_curation_expiry_and_strict_isolation()

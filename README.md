@@ -86,6 +86,16 @@ offset of at most 100,000. Sort defaults to `newest` and also accepts `oldest`.
 The original `GET /api/memory?project=...` exact-scope array remains available.
 Restricted companion grants cannot call the inspection endpoints.
 
+The local UI can move an active, unexpired observation to another exact scope or
+retire an observation with an audit reason. `POST /api/memory/{memoryId}/move`
+accepts `sourceScope`, `targetScope` and `reason`. `POST /api/memory/{memoryId}/retire`
+accepts `sourceScope` and `reason`. When supplied, `sourceScopeKind` and (for moves)
+`targetScopeKind` must be `Project` or `Owner` and match the corresponding scope.
+Both endpoints require a loopback connection and host and the cookie and
+`RequestVerificationToken` from `GET /api/antiforgery`. Repeat the same request
+to retrieve its original audit entry. The history endpoint shows both sides of a
+move through `linkedMemoryId` and `linkedScope`, and shows the reason for retirement.
+
 Agents submit an observation through `POST /api/memory/submissions` or the
 idempotent MCP `submit_memory_observation` tool. The broader HTTP contract also
 supports reported outcomes, evidence-linked corrections, verification evidence,

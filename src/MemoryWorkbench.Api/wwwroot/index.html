@@ -73,6 +73,9 @@
     .record-details { gap: .5rem; align-items: start; margin-top: .55rem; }
     .record-details details[open] { width: 100%; }
     summary { width: fit-content; color: var(--accent); border-radius: 4px; padding: 0 .25rem; font-size: .88rem; font-weight: 600; }
+    #scope-change-dialog { width: min(94vw, 32rem); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: inherit; }
+    #scope-change-dialog input, #scope-change-dialog textarea { display: block; width: 100%; margin: .25rem 0 .75rem; }
+    #scope-change-source { overflow-wrap: anywhere; }
     .history-list { padding-left: 1.5rem; }
     .history-list li { margin: .5rem 0; }
     .candidate { border-left: 3px solid #688174; }
@@ -171,6 +174,21 @@
       <p id="upload-message" role="status" class="muted"></p>
     </section>
   </main>
+  <dialog id="scope-change-dialog" aria-labelledby="scope-change-title">
+    <form id="scope-change-form">
+      <h2 id="scope-change-title"></h2>
+      <p id="scope-change-source"></p>
+      <label id="scope-change-target-label">Exact target scope
+        <input id="scope-change-target" maxlength="4096" placeholder="project-name, owner:name, or personal">
+      </label>
+      <label>Audit reason<textarea id="scope-change-reason" maxlength="1000" required></textarea></label>
+      <p id="scope-change-error" class="error" role="alert"></p>
+      <div class="row">
+        <button id="scope-change-submit"></button>
+        <button id="scope-change-cancel" type="button" class="secondary">Cancel</button>
+      </div>
+    </form>
+  </dialog>
   <script>
     const sources = document.querySelector('#sources');
     const detail = document.querySelector('#detail');
@@ -385,6 +403,9 @@
             const context = node('small', ` · ${entry.lifecycle} / ${entry.verification} · ${entry.actor} · `);
             context.append(timestamp(entry.atUtc));
             row.append(heading, context, node('p', entry.reason));
+            if (entry.linkedMemoryId) {
+              row.append(field('Linked scope', entry.linkedScope), field('Linked memory', entry.linkedMemoryId));
+            }
             list.append(row);
           }
           historyBody.replaceChildren(entries.length ? list : node('p', 'No history recorded.', 'muted'));
@@ -397,9 +418,68 @@
       };
       const controls = node('div', undefined, 'row record-details');
       controls.append(details, history);
+      if (item.kind === 'Observation' && item.authority === 'AgentObservation') {
+        if (item.lifecycle === 'Active' && ['Unverified', 'Supported'].includes(item.verification)
+            && (!item.validUntilUtc || new Date(item.validUntilUtc) > new Date())) {
+          controls.append(scopeChangeButton(item, 'move', 'Move to scope'));
+        }
+        if (!['Superseded', 'Excluded'].includes(item.lifecycle)) {
+          controls.append(scopeChangeButton(item, 'retire', 'Retire'));
+        }
+      }
       card.append(badges, preview, metadata, controls);
       return card;
     }
+    const scopeChangeDialog = document.querySelector('#scope-change-dialog');
+    const scopeChangeForm = document.querySelector('#scope-change-form');
+    const scopeChangeTarget = document.querySelector('#scope-change-target');
+    const scopeChangeReason = document.querySelector('#scope-change-reason');
+    const scopeChangeError = document.querySelector('#scope-change-error');
+    const scopeChangeSubmit = document.querySelector('#scope-change-submit');
+    const scopeChangeCancel = document.querySelector('#scope-change-cancel');
+    function scopeChangeButton(item, action, label) {
+      const button = node('button', label, 'secondary');
+      button.onclick = () => {
+        scopeChangeForm.reset();
+        const moving = action === 'move';
+        document.querySelector('#scope-change-title').textContent = moving ? 'Move observation to scope' : 'Retire observation';
+        document.querySelector('#scope-change-source').textContent = `Current scope · ${item.project}`;
+        document.querySelector('#scope-change-target-label').hidden = !moving;
+        scopeChangeTarget.disabled = !moving;
+        scopeChangeTarget.required = moving;
+        scopeChangeSubmit.textContent = moving ? 'Move observation' : 'Retire observation';
+        scopeChangeError.textContent = '';
+        scopeChangeForm.onsubmit = async event => {
+          event.preventDefault();
+          scopeChangeSubmit.disabled = scopeChangeCancel.disabled = true;
+          scopeChangeError.textContent = '';
+          try {
+            const { token } = await request('/api/antiforgery');
+            const body = { sourceScope: item.project, sourceScopeKind: item.scopeKind, reason: scopeChangeReason.value };
+            if (moving) body.targetScope = scopeChangeTarget.value;
+            const audit = await request(`/api/memory/${encodeURIComponent(item.id)}/${action}`, {
+              method: 'POST', headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
+              body: JSON.stringify(body)
+            });
+            scopeChangeDialog.close();
+            await Promise.all([loadOverview(), loadMemories(0, true)]);
+            const result = moving
+              ? `Moved observation to ${audit.linkedScope}.` : 'Retired observation. The record remains in history.';
+            memoryMessage.textContent = `${result} ${memoryMessage.textContent}`;
+          } catch (error) {
+            scopeChangeError.textContent = error.message;
+          } finally {
+            scopeChangeSubmit.disabled = scopeChangeCancel.disabled = false;
+          }
+        };
+        scopeChangeDialog.showModal();
+      };
+      return button;
+    }
+    scopeChangeCancel.onclick = () => scopeChangeDialog.close();
+    scopeChangeDialog.oncancel = event => {
+      if (scopeChangeSubmit.disabled) event.preventDefault();
+    };
     function field(label, value) { const p=document.createElement('p'); const strong=document.createElement('strong'); strong.textContent=`${label}: `; p.append(strong, document.createTextNode(esc(value))); return p; }
     async function showSource(id, focusHeading = false) {
       id = encodeURIComponent(id);

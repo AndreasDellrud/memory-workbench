@@ -81,6 +81,7 @@ app.MapHealthChecks("/health", new HealthCheckOptions
 });
 app.MapMcp("/mcp");
 app.MapMemoryInspection();
+app.MapMemoryScopeManagement();
 
 app.MapGet("/api/dashboard", async (WorkbenchRepository repository, CancellationToken cancellationToken) =>
     Results.Ok((await repository.GetIngestionsAsync(cancellationToken)).Select(DescribeIngestion)));
