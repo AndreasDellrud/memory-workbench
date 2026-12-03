@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" class="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,625 +7,2569 @@
   <style>
     :root {
       color-scheme: dark;
-      font: 16px/1.5 system-ui, sans-serif;
-      background: #101612;
-      color: #e8eee9;
-      --panel: #18201b;
-      --line: #394b40;
-      --muted: #b2c2b7;
-      --accent: #b7edc7;
+      --canvas: #0B0E11;
+      --panel: #12161B;
+      --elevated: #1A2027;
+      --container-high: #222933;
+      --border: #252D36;
+      --border-strong: #333D4A;
+      --text: #F1F5F9;
+      --text-variant: #94A3B8;
+      --text-muted: #8B9BB0;
+      --primary: #38BDF8;
+      --on-primary: #082F49;
+      --active: #10B981;
+      --active-bg: #063729;
+      --active-text: #34D399;
+      --disputed: #F43F5E;
+      --disputed-bg: #3B0D18;
+      --disputed-text: #FB7185;
+      --pending: #F59E0B;
+      --pending-bg: #3B2306;
+      --pending-text: #FBBF24;
+      --deduped: #818CF8;
+      --deduped-bg: #1E1F42;
+      --deduped-text: #A5B4FC;
+      --owner: #38BDF8;
+      --owner-bg: #0B354E;
+      --owner-text: #7DD3FC;
+      --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --topbar-h: 56px;
+      --sidebar-w: 264px;
+      --inspector-w: 424px;
     }
-    * { box-sizing: border-box; }
+
+    *, *::before, *::after { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    body { max-width: 1280px; margin: auto; padding: 1.8rem clamp(1rem, 3vw, 2.5rem) 4rem; }
-    h1, h2, h3 { line-height: 1.2; margin: 0; }
-    h1 { font-size: clamp(1.35rem, 4vw, 1.75rem); letter-spacing: -.035em; }
-    h2 { font-size: 1.5rem; letter-spacing: -.025em; }
-    h3 { font-size: 1.05rem; }
-    p { margin: .55rem 0; }
-    .masthead, .section-heading, .pager { display: flex; justify-content: space-between; align-items: center; gap: .75rem; flex-wrap: wrap; }
-    .masthead { border-bottom: 1px solid var(--line); padding-bottom: 1rem; margin-bottom: 1.75rem; }
-    .brand { display: inline-flex; align-items: center; gap: .7rem; }
-    .brand svg { width: 1.65rem; height: 1.65rem; color: var(--accent); }
-    .navigation { display: flex; flex-wrap: wrap; gap: .25rem; }
-    .navigation button { border-color: transparent; background: transparent; color: var(--muted); }
-    button.secondary[aria-pressed="true"], .navigation button[aria-pressed="true"] { border-color: #7fbd97; background: #253b2d; color: var(--accent); }
-    .section-heading { margin-bottom: 1rem; }
-    section.panel, article, .scope-directory, .memory-form { border: 1px solid var(--line); border-radius: 12px; padding: 1rem; background: var(--panel); min-width: 0; }
-    article, section.panel { margin: .65rem 0; overflow-wrap: anywhere; }
-    button, input, select, textarea { font: inherit; padding: .48rem .7rem; border-radius: 7px; border: 1px solid #667f70; }
-    button, summary { cursor: pointer; }
-    button { background: var(--accent); color: #102015; font-weight: 650; }
-    button.secondary { background: transparent; color: #e0ebe3; }
-    button.secondary:hover:not(:disabled), .navigation button:hover, summary:hover { background: #2a3a30; }
-    button:disabled { opacity: .48; cursor: default; }
-    input, select, textarea { background: #0e1510; color: inherit; min-width: 0; font-weight: 400; }
-    input:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid #a8edbd; outline-offset: 3px; }
-    input[type="file"] { max-width: 100%; }
-    a { color: #9bd6fa; }
-    label { display: block; font-size: .86rem; font-weight: 600; }
-    .muted, small { color: var(--muted); }
-    .error { color: #ffc0b4; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .row { display: flex; gap: .65rem; flex-wrap: wrap; align-items: center; }
-    .overview-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: .65rem; margin: 0 0 1.1rem; }
-    .overview-stats div { padding: .75rem 1rem; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
-    .overview-stats dt { color: var(--muted); font-size: .83rem; }
-    .overview-stats dd { margin: 0; font-size: 1.65rem; color: var(--accent); font-variant-numeric: tabular-nums; }
-    .memory-layout { display: grid; grid-template-columns: minmax(14rem, 19rem) minmax(0, 1fr); grid-template-areas: "scopes search" "scopes records"; grid-template-rows: auto 1fr; gap: 1.1rem; align-items: start; }
-    .scope-directory { grid-area: scopes; }
-    #scope-message:empty, .scope-list:empty { display: none; }
-    .scope-directory h3 { margin-bottom: .65rem; }
-    .scope-list { display: grid; gap: .4rem; max-height: 31rem; overflow: auto; padding: .2rem .25rem; }
-    .scope-button { width: 100%; display: grid; gap: .18rem; text-align: left; padding: .55rem .65rem; overflow-wrap: anywhere; }
-    .scope-button small { font-size: .73rem; font-weight: 450; }
-    .memory-form { grid-area: search; display: grid; gap: .65rem; }
-    .memory-results { grid-area: records; min-width: 0; }
-    .search-row { display: grid; grid-template-columns: 1fr auto; gap: .55rem; align-items: end; }
-    .search-row input, .exact-scope input { display: block; width: 100%; margin-top: .2rem; }
-    .filters { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; }
-    .filters select { border-radius: 99px; padding: .32rem .62rem; font-size: .82rem; max-width: 100%; }
-    .results-heading { justify-content: space-between; }
-    .badges { display: flex; flex-wrap: wrap; gap: .34rem; min-width: 0; }
-    .pill { border: 1px solid #4d6757; background: #202c24; border-radius: 20px; padding: .1rem .5rem; font-size: .77rem; overflow-wrap: anywhere; }
-    .scope-pill { color: var(--accent); border-color: #5a8268; }
-    .memory-text { white-space: pre-wrap; overflow-wrap: anywhere; font-weight: 530; }
-    .preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-    .record-details { gap: .5rem; align-items: start; margin-top: .55rem; }
-    .record-details details[open] { width: 100%; }
-    summary { width: fit-content; color: var(--accent); border-radius: 4px; padding: 0 .25rem; font-size: .88rem; font-weight: 600; }
-    #scope-change-dialog { width: min(94vw, 32rem); border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: inherit; }
-    #scope-change-dialog input, #scope-change-dialog textarea { display: block; width: 100%; margin: .25rem 0 .75rem; }
-    #scope-change-source { overflow-wrap: anywhere; }
-    .history-list { padding-left: 1.5rem; }
-    .history-list li { margin: .5rem 0; }
-    .candidate { border-left: 3px solid #688174; }
-    .candidate[data-status="Accepted"], .candidate[data-status="Active"] { border-left-color: #83d99d; }
-    .candidate[data-status="Rejected"], .candidate[data-status="Disputed"] { border-left-color: #df8f82; }
-    .candidate[data-status="Pending"], .candidate[data-status="Stale"] { border-left-color: #e4ca74; }
-    pre { overflow: auto; background: #0c100e; padding: 1rem; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
-    #detail > h2 { margin-top: 1.3rem; }
-    @media (max-width: 750px) {
-      body { padding-top: 1.1rem; }
-      .masthead { margin-bottom: 1rem; }
-      .navigation button { font-size: .84rem; padding-inline: .5rem; }
-      .section-heading h2 { font-size: 1.25rem; }
-      .overview-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 6.5rem), 1fr)); }
-      .overview-stats div { padding: .5rem .65rem; }
-      .overview-stats dd { font-size: 1.35rem; }
-      .memory-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "search" "scopes" "records"; grid-template-rows: auto auto 1fr; }
-      .scope-list { max-height: 9.5rem; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--canvas);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    ::selection { background: rgba(56, 189, 248, 0.22); color: var(--text); }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: var(--canvas); }
+    ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+    ::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
+
+    h1, h2, h3, p { margin: 0; }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; border: none; background: transparent; padding: 0; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+    .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+    .tabular { font-variant-numeric: tabular-nums; }
+    .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); border: 0; }
+
+    .app-shell {
+      height: 100vh;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      background: var(--canvas);
+    }
+
+    /* Top Bar */
+    .topbar {
+      height: var(--topbar-h);
+      flex-shrink: 0;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      position: sticky;
+      top: 0;
+      z-index: 30;
+    }
+    .topbar-left, .topbar-right { display: flex; align-items: center; gap: 20px; min-width: 0; }
+    .topbar-right { gap: 10px; }
+    .brand { display: inline-flex; align-items: center; gap: 10px; flex-shrink: 0; }
+    .brand-icon {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--primary);
+    }
+    .brand-title { font-size: 15px; font-weight: 600; letter-spacing: -0.015em; color: var(--text); }
+
+    .nav-tabs { display: flex; align-items: center; gap: 4px; height: var(--topbar-h); }
+    .nav-tab {
+      height: 100%;
+      padding: 0 12px;
+      display: inline-flex;
+      align-items: center;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-variant);
+      border-bottom: 2px solid transparent;
+      transition: color 100ms ease-out, border-color 100ms ease-out;
+    }
+    .nav-tab:hover { color: var(--text); }
+    .nav-tab[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--primary); }
+
+    .health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--active-bg);
+      color: var(--active-text);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+      white-space: nowrap;
+    }
+    .health-pill.degraded {
+      background: var(--pending-bg);
+      color: var(--pending-text);
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+    .health-pill.down {
+      background: var(--disputed-bg);
+      color: var(--disputed-text);
+      border-color: rgba(244, 63, 94, 0.35);
+    }
+    .dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; display: inline-block; }
+    .dot-active { background: var(--active); }
+    .dot-disputed { background: var(--disputed); }
+    .dot-pending { background: var(--pending); }
+    .dot-deduped { background: var(--deduped); }
+    .dot-owner { background: var(--owner); }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      color: var(--text);
+      transition: background 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--container-high); border-color: var(--border-strong); }
+    .btn-ghost { background: transparent; color: var(--text-variant); border-color: var(--border); }
+    .btn-ghost:hover:not(:disabled) { background: var(--elevated); color: var(--text); }
+    .btn-tertiary { background: transparent; border-color: transparent; color: var(--text-variant); padding: 4px 8px; }
+    .btn-tertiary:hover:not(:disabled) { background: var(--elevated); color: var(--text); }
+    .btn-primary { background: var(--primary); color: var(--on-primary); border-color: transparent; font-weight: 600; }
+    .btn-primary:hover:not(:disabled) { background: var(--owner-text); }
+    .btn-emerald { background: var(--active); color: var(--canvas); border-color: transparent; font-weight: 600; }
+    .btn-emerald:hover:not(:disabled) { background: var(--active-text); }
+    .btn-danger {
+      background: var(--disputed-bg);
+      color: var(--disputed-text);
+      border-color: rgba(244, 63, 94, 0.35);
+    }
+    .btn-danger:hover:not(:disabled) { background: rgba(244, 63, 94, 0.22); border-color: rgba(244, 63, 94, 0.55); }
+    .btn-icon {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-variant);
+      border: 1px solid transparent;
+    }
+    .btn-icon:hover:not(:disabled) { background: var(--elevated); color: var(--text); border-color: var(--border); }
+
+    /* KPI Strip */
+    .kpi-strip {
+      background: var(--canvas);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+    }
+    .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+    .kpi-grid-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .kpi-card {
+      text-align: left;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 4px;
+      transition: background 100ms ease-out, border-color 100ms ease-out;
+      min-width: 0;
+    }
+    button.kpi-card:hover { background: var(--elevated); border-color: var(--border-strong); }
+    .kpi-card.alert { border-color: rgba(244, 63, 94, 0.42); }
+    button.kpi-card.alert:hover { border-color: rgba(244, 63, 94, 0.72); }
+    .kpi-card.warn { border-color: rgba(245, 158, 11, 0.42); }
+    .kpi-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .kpi-label { font-size: 11px; font-weight: 500; color: var(--text-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .kpi-label.disputed { color: var(--disputed-text); }
+    .kpi-label.pending { color: var(--pending-text); }
+    .kpi-value { font-family: var(--font-mono); font-size: 22px; font-weight: 600; line-height: 28px; letter-spacing: -0.4px; color: var(--text); font-variant-numeric: tabular-nums; }
+    .kpi-value.sm { font-size: 15px; line-height: 28px; }
+    .kpi-value.active { color: var(--active-text); }
+    .kpi-value.disputed { color: var(--disputed-text); }
+    .kpi-value.pending { color: var(--pending-text); }
+    .kpi-tag {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .kpi-tag.disputed { background: var(--disputed-bg); color: var(--disputed-text); border: 1px solid rgba(244, 63, 94, 0.3); }
+    .kpi-tag.pending { background: var(--pending-bg); color: var(--pending-text); border: 1px solid rgba(245, 158, 11, 0.3); }
+
+    /* Workspace Panes */
+    .view-section { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+    .workspace-3 { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+    .workspace-2 { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+
+    /* Left Sidebar (Scope Directory) */
+    .sidebar {
+      width: var(--sidebar-w);
+      flex-shrink: 0;
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .sidebar-search { padding: 12px; border-bottom: 1px solid var(--border); }
+    .input-wrap { position: relative; display: flex; align-items: center; width: 100%; }
+    .input-icon { position: absolute; left: 10px; color: var(--text-muted); pointer-events: none; display: inline-flex; }
+    .input-kbd {
+      position: absolute;
+      right: 10px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+    .text-input, .select-input, .textarea-input {
+      width: 100%;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12.5px;
+      color: var(--text);
+      transition: border-color 100ms ease-out;
+    }
+    .text-input::placeholder, .textarea-input::placeholder { color: var(--text-muted); }
+    .text-input:focus, .select-input:focus, .textarea-input:focus { outline: none; border-color: var(--primary); }
+    .text-input.with-icon { padding-left: 32px; }
+    .text-input.with-kbd { padding-right: 34px; }
+    .text-input.lg { background: var(--panel); padding: 8px 34px 8px 34px; font-size: 13.5px; }
+    .select-input { width: auto; background: var(--panel); padding: 5px 10px; font-size: 11.5px; color: var(--text-variant); }
+    .textarea-input { resize: vertical; line-height: 1.5; }
+
+    .sidebar-body { padding: 10px 8px 20px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
+    .scope-group { display: flex; flex-direction: column; gap: 3px; }
+    .group-label {
+      padding: 0 8px 4px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+    .scope-btn {
+      width: 100%;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: 6px;
+      text-align: left;
+      border: 1px solid transparent;
+      color: var(--text-variant);
+      transition: background 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out;
+    }
+    .scope-btn:hover { background: rgba(26, 32, 39, 0.7); color: var(--text); }
+    .scope-btn[aria-pressed="true"] {
+      background: var(--elevated);
+      border-color: var(--border-strong);
+      color: var(--text);
+    }
+    .scope-main { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+    .scope-title-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .scope-name { font-family: var(--font-mono); font-size: 12px; font-weight: 500; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .scope-path { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); padding-left: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .scope-count { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); flex-shrink: 0; margin-top: 2px; }
+    .scope-msg { padding: 4px 8px; font-size: 11.5px; color: var(--text-muted); }
+
+    /* Center Stream */
+    .stream-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--canvas); overflow: hidden; }
+    .stream-toolbar {
+      flex-shrink: 0;
+      background: var(--canvas);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .toolbar-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 9px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: var(--panel);
+      color: var(--text-variant);
+      border: 1px solid var(--border);
+      transition: background 100ms ease-out, border-color 100ms ease-out, color 100ms ease-out;
+    }
+    .chip:hover { background: var(--elevated); color: var(--text); }
+    .chip[aria-pressed="true"] { background: var(--elevated); color: var(--text); border-color: var(--border-strong); }
+    .chip.disputed { color: var(--disputed-text); border-color: rgba(244, 63, 94, 0.32); }
+    .chip.disputed:hover, .chip.disputed[aria-pressed="true"] { background: var(--disputed-bg); border-color: rgba(244, 63, 94, 0.55); color: var(--disputed-text); }
+    .controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .exact-scope-bar { display: flex; align-items: center; gap: 8px; }
+    .exact-scope-bar input { flex: 1; font-family: var(--font-mono); font-size: 12px; }
+    .stream-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 20px 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .stream-body { flex: 1; overflow-y: auto; padding: 12px 20px 24px; display: flex; flex-direction: column; gap: 10px; }
+
+    /* Memory Cards */
+    .memory-card {
+      flex-shrink: 0;
+      position: relative;
+      overflow: hidden;
+      border-radius: 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 14px 16px 14px 20px;
+      cursor: pointer;
+      transition: background 100ms ease-out, border-color 100ms ease-out;
+      text-align: left;
+      width: 100%;
+    }
+    .memory-card:hover { background: var(--elevated); border-color: var(--border-strong); }
+    .memory-card.selected { background: var(--elevated); border-color: rgba(56, 189, 248, 0.65); }
+    .card-bar { position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--deduped); }
+    .card-bar[data-lifecycle="Active"] { background: var(--active); }
+    .card-bar[data-lifecycle="Disputed"] { background: var(--disputed); }
+    .card-bar[data-lifecycle="Pending"], .card-bar[data-lifecycle="Stale"] { background: var(--pending); }
+    .card-bar[data-lifecycle="Duplicate"], .card-bar[data-lifecycle="Superseded"], .card-bar[data-lifecycle="Excluded"] { background: var(--deduped); }
+
+    .card-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .pill-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--elevated);
+      color: var(--text-variant);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .pill-active { background: var(--active-bg); color: var(--active-text); border-color: rgba(16, 185, 129, 0.3); }
+    .pill-disputed { background: var(--disputed-bg); color: var(--disputed-text); border-color: rgba(244, 63, 94, 0.3); }
+    .pill-pending { background: var(--pending-bg); color: var(--pending-text); border-color: rgba(245, 158, 11, 0.3); }
+    .pill-deduped { background: var(--deduped-bg); color: var(--deduped-text); border-color: rgba(129, 140, 248, 0.3); }
+    .pill-owner { background: var(--owner-bg); color: var(--owner-text); border-color: rgba(56, 189, 248, 0.3); }
+    .pill-scope {
+      border-radius: 5px;
+      background: var(--canvas);
+      border-color: var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-variant);
+      max-width: 240px;
+    }
+    .card-time { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); flex-shrink: 0; }
+    .card-claim {
+      font-size: 13.5px;
+      line-height: 20px;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+    .card-relation-row {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(37, 45, 54, 0.7);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .relation-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 5px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--deduped-text);
+      transition: border-color 100ms ease-out;
+    }
+    .relation-chip:hover { border-color: var(--border-strong); }
+    .relation-chip.disputed { color: var(--disputed-text); }
+
+    /* Pager */
+    .pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 20px 20px;
+      border-top: 1px solid var(--border);
+      background: var(--canvas);
+    }
+
+    /* Right Inspector Drawer */
+    .inspector {
+      width: var(--inspector-w);
+      flex-shrink: 0;
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .inspector-header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .inspector-id-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .inspector-id { font-family: var(--font-mono); font-size: 11px; color: var(--text-variant); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .inspector-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+    .section-kicker {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .claim-box {
+      border-radius: 8px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      padding: 12px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      font-size: 13.5px;
+      line-height: 20px;
+      color: var(--text);
+    }
+    .analysis-card {
+      border-radius: 8px;
+      background: var(--elevated);
+      border: 1px solid rgba(129, 140, 248, 0.4);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .analysis-card.disputed { border-color: rgba(244, 63, 94, 0.42); }
+    .analysis-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .analysis-verdict { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; color: var(--deduped-text); }
+    .analysis-verdict.disputed { color: var(--disputed-text); }
+    .analysis-rationale { font-size: 12px; line-height: 18px; color: var(--text-variant); overflow-wrap: anywhere; }
+    .target-preview {
+      text-align: left;
+      width: 100%;
+      border-radius: 6px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      padding: 10px;
+      transition: border-color 100ms ease-out;
+    }
+    .target-preview:hover { border-color: var(--border-strong); }
+    .target-preview-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+    .target-preview-text { font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
+
+    .kv-list {
+      margin: 0;
+      border-radius: 8px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      overflow: hidden;
+    }
+    .kv-row {
+      display: grid;
+      grid-template-columns: 112px minmax(0, 1fr);
+      gap: 8px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      align-items: start;
+    }
+    .kv-row:last-child { border-bottom: none; }
+    .kv-row dt { font-size: 11px; font-weight: 500; color: var(--text-muted); }
+    .kv-row dd { margin: 0; font-family: var(--font-mono); font-size: 11px; color: var(--text); overflow-wrap: anywhere; }
+    .kv-row dd.primary { color: var(--primary); }
+    .kv-row dd.muted { color: var(--text-variant); }
+
+    /* Timeline */
+    .timeline {
+      list-style: none;
+      margin: 0 0 0 6px;
+      padding: 0;
+      border-left: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .timeline-item { position: relative; padding-left: 16px; }
+    .timeline-dot {
+      position: absolute;
+      left: -4.5px;
+      top: 5px;
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      box-shadow: 0 0 0 4px var(--panel);
+    }
+    .timeline-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .timeline-title { font-size: 12px; font-weight: 600; color: var(--text); }
+    .timeline-time { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); white-space: nowrap; }
+    .timeline-actor {
+      display: inline-block;
+      margin-top: 3px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      color: var(--text-variant);
+    }
+    .timeline-reason { margin-top: 4px; font-size: 12px; line-height: 17px; color: var(--text-variant); overflow-wrap: anywhere; }
+
+    .inspector-footer {
+      padding: 12px 16px;
+      background: var(--panel);
+      border-top: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .inspector-footer .btn { flex: 1; padding: 8px 12px; }
+
+    /* Empty / Status Panels */
+    .empty-card {
+      border-radius: 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 32px 24px;
+      text-align: center;
+      color: var(--text-variant);
+    }
+    .empty-card h3 { font-size: 13.5px; color: var(--text); margin-bottom: 4px; }
+    .alert-banner {
+      border-radius: 6px;
+      padding: 10px 12px;
+      font-size: 12px;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      line-height: 18px;
+    }
+    .alert-error { background: var(--disputed-bg); border: 1px solid rgba(244, 63, 94, 0.38); color: var(--disputed-text); }
+    .alert-info { background: rgba(59, 35, 6, 0.72); border: 1px solid rgba(245, 158, 11, 0.35); color: var(--pending-text); }
+    .alert-success { background: var(--active-bg); border: 1px solid rgba(16, 185, 129, 0.35); color: var(--active-text); }
+
+    /* Sources & Import Views */
+    .content-pane { flex: 1; min-width: 0; padding: 20px; display: flex; flex-direction: column; gap: 20px; overflow-y: auto; }
+    .section-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .section-title { font-size: 15px; font-weight: 600; color: var(--text); }
+    .section-subtitle { font-size: 12px; color: var(--text-variant); margin-top: 2px; }
+
+    .source-row {
+      flex-shrink: 0;
+      width: 100%;
+      text-align: left;
+      border-radius: 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      transition: background 100ms ease-out, border-color 100ms ease-out;
+    }
+    .source-row:hover { background: var(--elevated); border-color: var(--border-strong); }
+    .source-row.selected { background: var(--elevated); border-color: rgba(56, 189, 248, 0.65); }
+
+    .candidate-card {
+      flex-shrink: 0;
+      position: relative;
+      overflow: hidden;
+      border-radius: 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      padding: 12px 14px 12px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .candidate-pre {
+      margin: 0;
+      padding: 10px;
+      border-radius: 6px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      color: var(--text);
+    }
+
+    .dropzone {
+      border-radius: 8px;
+      background: var(--panel);
+      border: 1px dashed var(--border-strong);
+      padding: 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      transition: border-color 100ms ease-out, background 100ms ease-out;
+    }
+    .dropzone.dragover { border-color: var(--primary); background: var(--elevated); }
+    .dropzone-icon {
+      width: 42px;
+      height: 42px;
+      border-radius: 8px;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--primary);
+      flex-shrink: 0;
+    }
+
+    /* Operator Modals (520px) */
+    dialog.op-modal {
+      width: min(94vw, 520px);
+      padding: 0;
+      border-radius: 10px;
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border-strong);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
+      overflow: hidden;
+    }
+    dialog.op-modal::backdrop { background: rgba(11, 14, 17, 0.78); backdrop-filter: blur(2px); }
+    .modal-header {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-head-left { display: flex; align-items: flex-start; gap: 12px; }
+    .modal-badge-icon {
+      width: 32px;
+      height: 32px;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+    .modal-badge-icon.move { background: var(--elevated); border: 1px solid var(--border); color: var(--active-text); }
+    .modal-badge-icon.retire { background: var(--disputed-bg); border: 1px solid rgba(244, 63, 94, 0.35); color: var(--disputed-text); }
+    .modal-title { font-size: 15px; font-weight: 600; color: var(--text); }
+    .modal-subtitle { font-size: 12px; color: var(--text-variant); margin-top: 2px; }
+    .modal-body { padding: 16px 20px; display: flex; flex-direction: column; gap: 14px; }
+    .modal-summary {
+      border-radius: 8px;
+      background: var(--canvas);
+      border: 1px solid var(--border);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .modal-summary-footer {
+      padding-top: 8px;
+      border-top: 1px solid rgba(37, 45, 54, 0.7);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .transfer-arrow {
+      display: flex;
+      justify-content: center;
+      margin: -4px 0;
+    }
+    .transfer-arrow span {
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      color: var(--text-variant);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .field-group { display: flex; flex-direction: column; gap: 5px; }
+    .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .field-label { font-size: 12px; font-weight: 500; color: var(--text); }
+    .required-star { color: var(--disputed-text); }
+    .pick-chips { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 2px; }
+    .pick-chip {
+      padding: 3px 8px;
+      border-radius: 5px;
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--text-variant);
+      transition: border-color 100ms ease-out, color 100ms ease-out;
+    }
+    .pick-chip:hover { border-color: var(--border-strong); color: var(--text); }
+    .pick-chip.owner { color: var(--owner-text); }
+    .modal-footer {
+      padding: 12px 20px;
+      border-top: 1px solid var(--border);
+      background: rgba(11, 14, 17, 0.5);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .modal-footer-actions { display: flex; align-items: center; gap: 8px; }
+
+    /* Responsive */
+    @media (max-width: 1120px) {
+      .inspector { width: 360px; }
+      .sidebar { width: 228px; }
+    }
+    @media (max-width: 900px) {
+      .app-shell { height: auto; min-height: 100vh; overflow: visible; }
+      .view-section, .workspace-3, .workspace-2, .stream-pane { overflow: visible; }
+      .kpi-grid, .kpi-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .workspace-3, .workspace-2 { flex-direction: column; }
+      .sidebar { width: 100%; min-height: auto; border-right: none; border-bottom: 1px solid var(--border); }
+      .sidebar-body { max-height: 200px; }
+      .inspector { width: 100%; height: auto; overflow: visible; border-left: none; border-top: 1px solid var(--border); }
     }
   </style>
 </head>
 <body>
-  <header class="masthead">
-    <div class="brand">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 9-4 9 4-9 4-9-4Zm0 5 9 4 9-4M3 17l9 4 9-4"/></svg>
-      <h1>Memory Workbench</h1>
-    </div>
-    <nav class="navigation" aria-label="Workbench">
-      <button type="button" aria-controls="memory-view" aria-pressed="true">Agent memory</button>
-      <button type="button" aria-controls="sources-view" aria-pressed="false">Sources &amp; review</button>
-      <button type="button" aria-controls="import-view" aria-pressed="false">Import</button>
-    </nav>
-  </header>
-  <main>
-    <section id="memory-view" aria-labelledby="memory-title">
-      <div class="section-heading">
-        <h2 id="memory-title">Agent memory overview</h2>
-        <button type="button" id="refresh-memory" class="secondary">Refresh</button>
+  <div class="app-shell">
+    <!-- Top Navigation Bar (56px) -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2L3 7l9 5 9-5-9-5z"></path>
+              <path d="M3 12l9 5 9-5"></path>
+              <path d="M3 17l9 5 9-5"></path>
+            </svg>
+          </div>
+          <span class="brand-title">Memory Workbench</span>
+        </div>
+
+        <nav class="nav-tabs" aria-label="Workbench navigation">
+          <button type="button" class="nav-tab" aria-controls="memory-view" aria-pressed="true">Agent Memory</button>
+          <button type="button" class="nav-tab" aria-controls="sources-view" aria-pressed="false">Sources &amp; Review</button>
+          <button type="button" class="nav-tab" aria-controls="import-view" aria-pressed="false">Import</button>
+        </nav>
       </div>
-      <dl class="overview-stats">
-        <div><dt>Total memories</dt><dd id="total-memories">—</dd></div>
-        <div><dt>Active</dt><dd id="active-memories">—</dd></div>
-        <div><dt>Non-current</dt><dd id="non-current-memories">—</dd></div>
-        <div><dt>Project scopes</dt><dd id="project-scopes">—</dd></div>
-        <div><dt>Owner scopes</dt><dd id="owner-scopes">—</dd></div>
-      </dl>
-      <div class="memory-layout">
-        <form id="memory-scope" class="memory-form" aria-label="Search agent memory">
-          <div class="search-row">
-            <label>Search memory <input type="search" name="q" maxlength="256" placeholder="Text, scope, submitter, evidence…"></label>
-            <button>Search</button>
+
+      <div class="topbar-right">
+        <span id="health-badge" class="health-pill" role="status">
+          <span class="dot dot-active" aria-hidden="true"></span>
+          <span id="health-text">Checking worker…</span>
+        </span>
+        <button id="refresh-all" type="button" class="btn btn-ghost" title="Refresh active view">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+            <path d="M21 3v5h-5"></path>
+          </svg>
+          <span>Refresh</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- VIEW 1: AGENT MEMORY -->
+    <section id="memory-view" class="view-section" aria-label="Agent Memory">
+      <!-- KPI Strip -->
+      <section class="kpi-strip" aria-label="Memory metrics">
+        <div class="kpi-grid">
+          <button type="button" class="kpi-card" data-kpi="all">
+            <span class="kpi-label">Total Memories</span>
+            <span id="kpi-total" class="kpi-value">—</span>
+          </button>
+          <button type="button" class="kpi-card" data-kpi="Active">
+            <div class="kpi-top">
+              <span class="kpi-label">Active</span>
+              <span class="dot dot-active" aria-hidden="true"></span>
+            </div>
+            <span id="kpi-active" class="kpi-value active">—</span>
+          </button>
+          <button type="button" id="kpi-disputed-card" class="kpi-card" data-kpi="Disputed">
+            <div class="kpi-top">
+              <span id="kpi-disputed-label" class="kpi-label">Disputed — Needs Review</span>
+              <span id="kpi-triage-tag" class="kpi-tag disputed" hidden>Triage</span>
+            </div>
+            <span id="kpi-disputed" class="kpi-value disputed">—</span>
+          </button>
+          <button type="button" class="kpi-card" data-kpi="Duplicate">
+            <div class="kpi-top">
+              <span class="kpi-label">Non-Current / Deduped</span>
+              <span class="dot dot-deduped" aria-hidden="true"></span>
+            </div>
+            <span id="kpi-non-current" class="kpi-value">—</span>
+          </button>
+          <button type="button" class="kpi-card" data-kpi="scopes">
+            <span class="kpi-label">Scopes</span>
+            <span id="kpi-scopes" class="kpi-value sm">—</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 3-Pane Master-Detail Workspace -->
+      <div class="workspace-3">
+        <!-- Left Sidebar: Scope Directory -->
+        <aside class="sidebar" aria-label="Scope directory">
+          <div class="sidebar-search">
+            <label class="input-wrap">
+              <span class="sr-only">Filter scopes</span>
+              <span class="input-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>
+              </span>
+              <input id="scope-filter" type="search" class="text-input with-icon" placeholder="Filter scopes…">
+            </label>
           </div>
-          <label class="exact-scope">Exact scope
-            <input id="memory-project" name="project" maxlength="4096" placeholder="Any scope · enter an exact project or owner scope">
-          </label>
-          <div class="filters">
-            <select name="scopeKind" aria-label="Scope kind"><option value="">All scope kinds</option><option>Project</option><option>Owner</option></select>
-            <select name="lifecycle" aria-label="Lifecycle"><option value="">All lifecycles</option><option>Active</option><option>Pending</option><option>Stale</option><option>Disputed</option><option>Superseded</option><option>Duplicate</option><option>Excluded</option></select>
-            <select name="kind" aria-label="Memory kind"><option value="">All kinds</option><option>Observation</option><option value="ReportedOutcome">Reported outcome</option><option>Correction</option><option value="VerificationEvidence">Verification evidence</option><option>Conversation</option></select>
-            <select name="verification" aria-label="Verification"><option value="">All verification states</option><option>Unverified</option><option>Supported</option><option>Refuted</option><option>Contested</option><option value="NotApplicable">Not applicable</option></select>
-            <select name="sort" aria-label="Sort order"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
-            <button type="button" class="secondary" id="reset-memory">Reset</button>
+          <div class="sidebar-body">
+            <div>
+              <button type="button" id="all-scopes-btn" class="scope-btn" aria-pressed="true">
+                <span class="scope-title-row">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2L3 7l9 5 9-5-9-5z"></path><path d="M3 12l9 5 9-5"></path></svg>
+                  <span style="font-size:12px;font-weight:500;">All Scopes</span>
+                </span>
+                <span id="all-scopes-count" class="scope-count">—</span>
+              </button>
+            </div>
+            <div id="scope-status" class="scope-msg" role="status"></div>
+            <div id="owner-scope-group" class="scope-group" hidden>
+              <div class="group-label">Owner Scopes</div>
+              <div id="owner-scope-list" class="scope-group"></div>
+            </div>
+            <div id="project-scope-group" class="scope-group" hidden>
+              <div class="group-label">Project Scopes</div>
+              <div id="project-scope-list" class="scope-group"></div>
+            </div>
           </div>
-        </form>
-        <aside class="scope-directory" aria-labelledby="scopes-title">
-          <h3 id="scopes-title">Scopes</h3>
-          <p class="muted"><small>Counts reflect stored lifecycle states.</small></p>
-          <button type="button" id="all-scopes" class="secondary scope-button" aria-pressed="true">All scopes</button>
-          <p id="scope-message" role="status" class="muted"></p>
-          <div id="scope-list" class="scope-list"></div>
         </aside>
-        <div class="memory-results">
-          <div class="row results-heading">
-            <h3 id="results-title" tabindex="-1">Records</h3>
-            <p id="memory-message" role="status" class="muted"></p>
+
+        <!-- Center Stream: Search, Filters & Scannable Cards -->
+        <div class="stream-pane">
+          <form id="memory-filter-form" class="stream-toolbar" aria-label="Search agent memory">
+            <label class="input-wrap">
+              <span class="sr-only">Search memories</span>
+              <span class="input-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path></svg>
+              </span>
+              <input id="memory-search" name="q" type="search" maxlength="256" class="text-input lg with-icon with-kbd" placeholder="Search text, scope, submitter, or evidence…">
+              <kbd class="input-kbd">/</kbd>
+            </label>
+
+            <div class="toolbar-row">
+              <div class="chips" id="lifecycle-chips" role="group" aria-label="Quick status filters">
+                <button type="button" class="chip" data-chip="all" aria-pressed="true">All</button>
+                <button type="button" class="chip" data-chip="Active" aria-pressed="false">Active</button>
+                <button type="button" class="chip disputed" data-chip="Disputed" aria-pressed="false">
+                  <span>Disputed</span>
+                  <span id="chip-disputed-count" class="mono">(0)</span>
+                </button>
+                <button type="button" class="chip" data-chip="Duplicate" aria-pressed="false">Duplicates</button>
+                <button type="button" class="chip" data-chip="Superseded" aria-pressed="false">Superseded</button>
+                <button type="button" class="chip" data-chip="Stale" aria-pressed="false">Stale</button>
+                <button type="button" class="chip" data-chip="Correction" aria-pressed="false">Corrections</button>
+              </div>
+
+              <div class="controls-row">
+                <select id="filter-verification" name="verification" class="select-input" aria-label="Verification status">
+                  <option value="">Verification: All</option>
+                  <option value="Unverified">Unverified</option>
+                  <option value="Supported">Supported</option>
+                  <option value="Refuted">Refuted</option>
+                  <option value="Contested">Contested</option>
+                  <option value="NotApplicable">Not applicable</option>
+                </select>
+                <select id="filter-kind" name="kind" class="select-input" aria-label="Memory kind">
+                  <option value="">Kind: All</option>
+                  <option value="Observation">Observation</option>
+                  <option value="ReportedOutcome">Reported outcome</option>
+                  <option value="Correction">Correction</option>
+                  <option value="VerificationEvidence">Verification evidence</option>
+                  <option value="Conversation">Conversation</option>
+                </select>
+                <select id="filter-sort" name="sort" class="select-input" aria-label="Sort order">
+                  <option value="newest">Sort: Newest</option>
+                  <option value="oldest">Sort: Oldest</option>
+                </select>
+                <button type="button" id="toggle-exact-scope" class="chip" aria-pressed="false" title="Enter or edit an exact scope path">Exact scope</button>
+                <button type="button" id="reset-filters" class="btn btn-tertiary">Reset</button>
+              </div>
+            </div>
+
+            <div id="exact-scope-bar" class="exact-scope-bar" hidden>
+              <input id="exact-scope-input" name="project" type="text" maxlength="4096" class="text-input" placeholder="Exact project path, owner:name, or personal">
+              <button type="submit" class="btn btn-primary">Apply</button>
+            </div>
+          </form>
+
+          <div class="stream-meta">
+            <span id="memory-status" role="status">Loading memories…</span>
+            <span id="active-scope-label" class="mono"></span>
           </div>
-          <div id="memories" aria-labelledby="results-title"></div>
-          <div class="pager" id="memory-pager" aria-label="Result pages" hidden>
-            <button type="button" id="previous-memory" class="secondary">Previous</button>
-            <small id="memory-page"></small>
-            <button type="button" id="next-memory" class="secondary">Next</button>
+
+          <div id="memory-list" class="stream-body" aria-label="Memory records"></div>
+
+          <div id="memory-pager" class="pager" hidden>
+            <button type="button" id="prev-page" class="btn btn-ghost">Previous</button>
+            <span id="page-summary" class="mono" style="font-size:11.5px;color:var(--text-muted);"></span>
+            <button type="button" id="next-page" class="btn btn-ghost">Next</button>
           </div>
         </div>
+
+        <!-- Right Inspector Drawer (424px) -->
+        <aside id="memory-inspector" class="inspector" aria-label="Memory inspector" hidden></aside>
       </div>
     </section>
-    <section id="sources-view" aria-labelledby="sources-title" hidden>
-      <div class="section-heading"><h2 id="sources-title">Sources &amp; review</h2><button type="button" id="refresh" class="secondary">Refresh</button></div>
-      <div id="sources" class="muted">Loading…</div>
-      <p id="review-message" role="status" class="muted"></p>
-      <div id="detail"></div>
-    </section>
-    <section id="import-view" class="panel" aria-labelledby="import-title" hidden>
-      <h2 id="import-title">Import a selected source</h2>
-      <p>Choose an authorized synthetic <code>.json</code> fixture or Codex rollout <code>.jsonl</code> export up to 16 MiB. Only the selected file is read. Source text remains untrusted evidence.</p>
-      <form id="upload" class="row"><input type="file" name="source" aria-label="Source file" accept="application/json,.json,.jsonl" required><button>Archive and process</button></form>
-      <p id="upload-message" role="status" class="muted"></p>
-    </section>
-  </main>
-  <dialog id="scope-change-dialog" aria-labelledby="scope-change-title">
-    <form id="scope-change-form">
-      <h2 id="scope-change-title"></h2>
-      <p id="scope-change-source"></p>
-      <label id="scope-change-target-label">Exact target scope
-        <input id="scope-change-target" maxlength="4096" placeholder="project-name, owner:name, or personal">
-      </label>
-      <label>Audit reason<textarea id="scope-change-reason" maxlength="1000" required></textarea></label>
-      <p id="scope-change-error" class="error" role="alert"></p>
-      <div class="row">
-        <button id="scope-change-submit"></button>
-        <button id="scope-change-cancel" type="button" class="secondary">Cancel</button>
+
+    <!-- VIEW 2: SOURCES & REVIEW -->
+    <section id="sources-view" class="view-section" aria-label="Sources and Review" hidden>
+      <section class="kpi-strip" aria-label="Source ingestion metrics">
+        <div class="kpi-grid kpi-grid-4">
+          <button type="button" class="kpi-card" data-source-filter="all">
+            <div class="kpi-top">
+              <span class="kpi-label">Archived Sources</span>
+              <span class="dot dot-active" aria-hidden="true"></span>
+            </div>
+            <span id="src-kpi-total" class="kpi-value">—</span>
+          </button>
+          <button type="button" class="kpi-card" data-source-filter="Reviewed">
+            <span class="kpi-label">Reviewed / Ready</span>
+            <span id="src-kpi-reviewed" class="kpi-value active">—</span>
+          </button>
+          <button type="button" class="kpi-card" data-source-filter="Failed">
+            <div class="kpi-top">
+              <span class="kpi-label pending">Pending / Failed</span>
+              <span class="kpi-tag pending">Queue</span>
+            </div>
+            <span id="src-kpi-attention" class="kpi-value pending">—</span>
+          </button>
+          <div class="kpi-card">
+            <span class="kpi-label">Extracted Candidates</span>
+            <span id="src-kpi-candidates" class="kpi-value">—</span>
+          </div>
+        </div>
+      </section>
+
+      <div class="workspace-2">
+        <div class="content-pane">
+          <div class="section-header">
+            <div>
+              <h1 class="section-title">Archived Sources &amp; Candidate Review</h1>
+              <p class="section-subtitle">Inspect preserved original uploads, review extracted candidates, and verify proposed handoffs.</p>
+            </div>
+            <div class="chips" id="source-filter-chips">
+              <button type="button" class="chip" data-src-chip="all" aria-pressed="true">All</button>
+              <button type="button" class="chip" data-src-chip="Reviewed" aria-pressed="false">Reviewed</button>
+              <button type="button" class="chip" data-src-chip="Pending" aria-pressed="false">In Progress</button>
+              <button type="button" class="chip disputed" data-src-chip="Failed" aria-pressed="false">Failed</button>
+            </div>
+          </div>
+
+          <div id="review-status-banner" class="alert-banner alert-success" role="status" hidden></div>
+          <div id="sources-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+
+        <aside id="source-inspector" class="inspector" aria-label="Source review inspector">
+          <div class="inspector-body">
+            <div class="empty-card">
+              <h3>Select an archived source</h3>
+              <p>Choose any source on the left to inspect its proposed handoff, original archive, and review candidates.</p>
+            </div>
+          </div>
+        </aside>
       </div>
+    </section>
+
+    <!-- VIEW 3: IMPORT -->
+    <section id="import-view" class="view-section" aria-label="Import source" hidden>
+      <div class="workspace-2">
+        <div class="content-pane">
+          <div class="section-header">
+            <div>
+              <h1 class="section-title">Import Selected Source</h1>
+              <p class="section-subtitle">Archive an authorized synthetic <code class="mono">.json</code> fixture or Codex rollout <code class="mono">.jsonl</code> export up to 16 MiB. Original bytes are preserved and source text remains untrusted evidence.</p>
+            </div>
+          </div>
+
+          <form id="import-form" style="display:flex;flex-direction:column;gap:14px;">
+            <div id="import-dropzone" class="dropzone">
+              <div style="display:flex;align-items:center;gap:14px;min-width:0;flex:1;">
+                <div class="dropzone-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><path d="M12 18v-6"></path><path d="m9 15 3-3 3 3"></path></svg>
+                </div>
+                <div style="min-width:0;">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <span id="import-filename" class="mono" style="font-size:12.5px;font-weight:500;color:var(--text);">No file selected</span>
+                    <span id="import-filesize" class="pill pill-active" hidden></span>
+                  </div>
+                  <p style="font-size:12px;color:var(--text-variant);margin-top:2px;">Drop a <code class="mono">.json</code> or <code class="mono">.jsonl</code> source file here, or choose one from disk. Only the selected file is read.</p>
+                </div>
+              </div>
+              <label class="btn" style="cursor:pointer;">
+                <span>Browse File…</span>
+                <input id="import-file-input" type="file" name="source" accept="application/json,.json,.jsonl" class="sr-only" required>
+              </label>
+            </div>
+
+            <div class="alert-banner alert-info">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:2px;" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
+              <span>Uploaded files are SHA-256 archived before parsing. Extracted candidates always require explicit operator review before entering reviewed findings.</span>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <button id="import-submit" type="submit" class="btn btn-primary" disabled>Archive and Process</button>
+              <span id="import-status" role="status" style="font-size:12px;color:var(--text-variant);"></span>
+            </div>
+          </form>
+        </div>
+
+        <aside class="inspector" aria-label="Recent archived imports">
+          <header class="inspector-header">
+            <div class="inspector-id-row">
+              <span style="font-size:13px;font-weight:600;">Recent Archived Sources</span>
+              <span id="import-batch-count" class="pill pill-active">0</span>
+            </div>
+          </header>
+          <div class="inspector-body">
+            <ol id="import-history-list" class="timeline"></ol>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </div>
+
+  <!-- MODAL A: MOVE OBSERVATION TO SCOPE -->
+  <dialog id="move-modal" class="op-modal" aria-labelledby="move-modal-title" aria-describedby="move-modal-subtitle">
+    <form id="move-form">
+      <header class="modal-header">
+        <div class="modal-head-left">
+          <div class="modal-badge-icon move" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path><polyline points="10 17 15 12 10 7"></polyline><line x1="15" y1="12" x2="3" y2="12"></line></svg>
+          </div>
+          <div>
+            <h2 id="move-modal-title" class="modal-title">Move observation to scope</h2>
+            <p id="move-modal-subtitle" class="modal-subtitle">Creates a linked copy in the target scope and preserves full audit history.</p>
+          </div>
+        </div>
+        <button type="button" class="btn-icon" data-close="move-modal" aria-label="Close dialog">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+        </button>
+      </header>
+
+      <div class="modal-body">
+        <div class="modal-summary">
+          <div class="inspector-id-row">
+            <span id="move-summary-id" class="inspector-id"></span>
+            <div id="move-summary-pills" class="pill-group"></div>
+          </div>
+          <p id="move-summary-text" class="card-claim" style="font-size:12.5px;"></p>
+          <div class="modal-summary-footer">
+            <span style="font-size:11px;color:var(--text-muted);">Current scope</span>
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <span id="move-source-scope" class="pill pill-scope"></span>
+              <span id="move-source-kind" class="pill"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="transfer-arrow" aria-hidden="true">
+          <span>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14"></path><path d="m19 12-7 7-7-7"></path></svg>
+          </span>
+        </div>
+
+        <div class="field-group">
+          <label for="move-target-input" class="field-label">Exact target scope <span class="required-star">*</span></label>
+          <input id="move-target-input" type="text" maxlength="4096" required class="text-input mono" placeholder="/path/to/project, owner:andreas, or personal">
+          <div id="move-scope-suggestions" class="pick-chips"></div>
+        </div>
+
+        <div class="field-group">
+          <div class="field-label-row">
+            <label for="move-reason-input" class="field-label">Audit reason <span class="required-star">*</span></label>
+            <span id="move-char-count" class="mono" style="font-size:11px;color:var(--text-muted);">0 / 1000</span>
+          </div>
+          <textarea id="move-reason-input" rows="3" maxlength="1000" required class="textarea-input" placeholder="Why does this observation belong in the target scope?"></textarea>
+        </div>
+
+        <div id="move-error" class="alert-banner alert-error" role="alert" hidden></div>
+      </div>
+
+      <footer class="modal-footer">
+        <span class="mono" style="font-size:11px;color:var(--text-muted);">Recorded under local-operator</span>
+        <div class="modal-footer-actions">
+          <button type="button" class="btn" data-close="move-modal">Cancel</button>
+          <button id="move-submit-btn" type="submit" class="btn btn-emerald">Move observation</button>
+        </div>
+      </footer>
     </form>
   </dialog>
+
+  <!-- MODAL B: RETIRE OBSERVATION -->
+  <dialog id="retire-modal" class="op-modal" role="alertdialog" aria-labelledby="retire-modal-title" aria-describedby="retire-modal-notice">
+    <form id="retire-form">
+      <header class="modal-header">
+        <div class="modal-head-left">
+          <div class="modal-badge-icon retire" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"></rect><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"></path><path d="M10 12h4"></path></svg>
+          </div>
+          <div>
+            <h2 id="retire-modal-title" class="modal-title">Retire observation</h2>
+            <p class="modal-subtitle">Exclude this claim from future agent retrieval and context injection.</p>
+          </div>
+        </div>
+        <button type="button" class="btn-icon" data-close="retire-modal" aria-label="Close dialog">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>
+        </button>
+      </header>
+
+      <div class="modal-body">
+        <div class="modal-summary">
+          <div class="inspector-id-row">
+            <span id="retire-summary-id" class="inspector-id"></span>
+            <div id="retire-summary-pills" class="pill-group"></div>
+          </div>
+          <p id="retire-summary-text" class="card-claim" style="font-size:12.5px;"></p>
+          <div class="modal-summary-footer">
+            <span style="font-size:11px;color:var(--text-muted);">Current scope</span>
+            <span id="retire-source-scope" class="pill pill-scope"></span>
+          </div>
+        </div>
+
+        <div id="retire-modal-notice" class="alert-banner alert-info">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink:0;margin-top:2px;" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
+          <span>Retiring removes this observation from active agent context retrieval. The original record and all history entries remain permanently inspectable.</span>
+        </div>
+
+        <div class="field-group">
+          <div class="field-label-row">
+            <label for="retire-reason-input" class="field-label">Audit reason <span class="required-star">*</span></label>
+            <span id="retire-char-count" class="mono" style="font-size:11px;color:var(--text-muted);">0 / 1000</span>
+          </div>
+          <div class="pick-chips" id="retire-reason-chips">
+            <button type="button" class="pick-chip" data-reason="Superseded by newer setup">Superseded by newer setup</button>
+            <button type="button" class="pick-chip" data-reason="Resolved contradiction">Resolved contradiction</button>
+            <button type="button" class="pick-chip" data-reason="Test/synthetic noise">Test/synthetic noise</button>
+          </div>
+          <textarea id="retire-reason-input" rows="3" maxlength="1000" required class="textarea-input" placeholder="Document why this observation is being retired…"></textarea>
+        </div>
+
+        <div id="retire-error" class="alert-banner alert-error" role="alert" hidden></div>
+      </div>
+
+      <footer class="modal-footer">
+        <span class="mono" style="font-size:11px;color:var(--text-muted);">Recorded under local-operator</span>
+        <div class="modal-footer-actions">
+          <button type="button" class="btn" data-close="retire-modal">Cancel</button>
+          <button id="retire-submit-btn" type="submit" class="btn btn-danger">Retire observation</button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
+
   <script>
-    const sources = document.querySelector('#sources');
-    const detail = document.querySelector('#detail');
-    const uploadMessage = document.querySelector('#upload-message');
-    const reviewMessage = document.querySelector('#review-message');
-    const memories = document.querySelector('#memories');
-    const memoryMessage = document.querySelector('#memory-message');
-    const esc = value => String(value ?? '—');
-    async function request(url, options) {
-      const response = await fetch(url, options);
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || body.retry || body.schedulingFailure || body.notificationFailure || `${response.status} ${response.statusText}`);
-      return body;
-    }
-    let sourceListRequest;
-    let sourcesLoaded = false;
-    async function refresh() {
-      sourcesLoaded = true;
-      sourceListRequest?.abort();
-      const controller = new AbortController();
-      sourceListRequest = controller;
-      try {
-        const rows = await request('/api/dashboard', { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        sources.replaceChildren();
-        if (!rows.length) { sources.textContent = 'No sources archived yet.'; return; }
-        for (const row of rows) {
-          const card = document.createElement('article');
-          const title = document.createElement('h3'); title.textContent = row.sourceId || row.archiveId.slice(0, 16);
-          const locationLabel = row.sourceFormat === 'openai-codex-rollout-jsonl' ? 'Source-reported working directory' : 'Source-reported project';
-          const summary = document.createElement('p'); summary.textContent = `${row.project ? `${locationLabel} ${row.project}` : 'Unparsed source'} · ${row.status} · ${row.candidateCount} candidates · workflow ${row.workflow.status}`;
-          const open = document.createElement('button'); open.textContent = 'Review source'; open.onclick = () => {
-            reviewMessage.textContent = '';
-            showSource(row.archiveId, true);
-          };
-          card.append(title, summary);
-          if (row.failure) { const failure = document.createElement('p'); failure.className='error'; failure.textContent = `Processing failed: ${row.failure}`; card.append(failure); }
-          card.append(open); sources.append(card);
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) sources.textContent = `Could not load sources: ${error.message}`;
-      }
-    }
-    const select = selector => document.querySelector(selector);
-    const memoryForm = select('#memory-scope');
-    const exactScope = select('#memory-project');
-    const scopeList = select('#scope-list');
-    const pageSize = 25;
-    const maximumOffset = 100000;
-    const number = new Intl.NumberFormat();
-    const localDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-    let appliedQuery = new URLSearchParams();
-    let resultRequest;
-    let overviewRequest;
-    let offset = 0;
+    (() => {
+      const $ = sel => document.querySelector(sel);
+      const $$ = sel => Array.from(document.querySelectorAll(sel));
+      const numFmt = new Intl.NumberFormat();
+      const dateFmt = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      const pageSize = 25;
+      const maximumOffset = 100000;
 
-    function node(tag, value, className) {
-      const element = document.createElement(tag);
-      if (value !== undefined) element.textContent = value;
-      if (className) element.className = className;
-      return element;
-    }
-    function timestamp(value) {
-      const time = node('time', localDate.format(new Date(value)));
-      time.dateTime = value;
-      time.title = value;
-      return time;
-    }
-    function markSelectedScope() {
-      const scope = appliedQuery.get('project') || '';
-      const kind = appliedQuery.get('scopeKind');
-      select('#all-scopes').setAttribute('aria-pressed', String(!scope && !kind));
-      for (const button of scopeList.children) {
-        button.setAttribute('aria-pressed', String(button.dataset.scope === scope && (!kind || kind === button.dataset.kind)));
-      }
-    }
-    async function loadOverview() {
-      overviewRequest?.abort();
-      const requestController = new AbortController();
-      overviewRequest = requestController;
-      const message = select('#scope-message');
-      message.className = 'muted';
-      message.textContent = 'Loading scopes…';
-      try {
-        const scopes = await request('/api/memory/scopes', { signal: requestController.signal });
-        if (requestController.signal.aborted) return;
-        const stats = {
-          'total-memories': scopes.reduce((sum, scope) => sum + scope.totalCount, 0),
-          'active-memories': scopes.reduce((sum, scope) => sum + scope.activeCount, 0),
-          'non-current-memories': scopes.reduce((sum, scope) => sum + scope.nonCurrentCount, 0),
-          'project-scopes': scopes.filter(scope => scope.scopeKind === 'Project').length,
-          'owner-scopes': scopes.filter(scope => scope.scopeKind === 'Owner').length
-        };
-        for (const [id, value] of Object.entries(stats)) select('#' + id).textContent = number.format(value);
-        scopeList.replaceChildren();
-        for (const scope of scopes) {
-          const button = node('button', undefined, 'secondary scope-button');
-          button.type = 'button';
-          button.dataset.scope = scope.project;
-          button.dataset.kind = scope.scopeKind;
-          const breakdown = node('small', `${scope.scopeKind} · ${number.format(scope.totalCount)} total · ${number.format(scope.activeCount)} active`);
-          const lifecycle = [
-            ['stale', scope.staleCount], ['disputed', scope.disputedCount], ['superseded', scope.supersededCount],
-            ['duplicate', scope.duplicateCount], ['pending', scope.pendingCount], ['excluded', scope.excludedCount]
-          ].filter(([, count]) => count).map(([label, count]) => `${number.format(count)} ${label}`).join(' · ');
-          const latest = node('small', 'Latest ');
-          latest.append(timestamp(scope.latestSubmittedAtUtc));
-          button.append(node('span', scope.project), breakdown);
-          if (lifecycle) button.append(node('small', lifecycle));
-          button.append(latest);
-          button.onclick = () => chooseScope(scope.project);
-          scopeList.append(button);
+      const state = {
+        view: 'memory-view',
+        scopes: [],
+        memories: [],
+        totalMemories: 0,
+        offset: 0,
+        selectedMemoryId: null,
+        selectedMemory: null,
+        inspectorClosed: false,
+        scopeFilterText: '',
+        activeChip: 'all',
+        query: { q: '', project: '', scopeKind: '', lifecycle: '', kind: '', verification: '', sort: 'newest' },
+        sources: [],
+        sourceFilter: 'all',
+        selectedArchiveId: null,
+        sourcesLoaded: false,
+        modalItem: null
+      };
+
+      let overviewCtrl = null;
+      let memoryCtrl = null;
+      let inspectorCtrl = null;
+      let sourcesCtrl = null;
+      let searchDebounce = null;
+
+      async function request(url, options) {
+        const res = await fetch(url, options);
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.error || body.retry || body.schedulingFailure || body.notificationFailure || `${res.status} ${res.statusText}`);
         }
-        markSelectedScope();
-        message.textContent = scopes.length ? '' : 'No scopes stored yet.';
-      } catch (error) {
-        if (requestController.signal.aborted) return;
-        message.className = 'error';
-        message.textContent = `Could not load scopes: ${error.message}`;
+        return body;
       }
-    }
-    function chooseScope(project) {
-      exactScope.value = project;
-      memoryForm.elements.scopeKind.value = '';
-      applyFilters();
-    }
-    function applyFilters() {
-      appliedQuery = new URLSearchParams();
-      for (const [name, value] of new FormData(memoryForm)) {
-        if (value.trim()) appliedQuery.set(name, value.trim());
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
       }
-      markSelectedScope();
-      loadMemories(0);
-    }
-    async function loadMemories(nextOffset, focusResults = false) {
-      resultRequest?.abort();
-      const requestController = new AbortController();
-      resultRequest = requestController;
-      offset = nextOffset;
-      const query = new URLSearchParams(appliedQuery);
-      query.set('limit', pageSize);
-      query.set('offset', offset);
-      memories.replaceChildren();
-      select('#memory-pager').hidden = true;
-      memoryMessage.className = 'muted';
-      memoryMessage.textContent = 'Loading records…';
-      try {
-        const page = await request(`/api/memory/search?${query}`, { signal: requestController.signal });
-        if (requestController.signal.aborted) return;
-        if (page.items.length === 0 && offset > 0) {
-          const lastOffset = Math.max(0, Math.floor((page.totalCount - 1) / pageSize) * pageSize);
-          loadMemories(Math.min(offset - pageSize, lastOffset), focusResults);
-          return;
+
+      function shortScopeName(scope) {
+        if (!scope || scope.startsWith('owner:') || scope === 'personal') return scope;
+        const parts = scope.split('/').filter(Boolean);
+        return parts.length ? parts[parts.length - 1] : scope;
+      }
+
+      function shortId(id) {
+        if (!id) return '—';
+        return id.length > 18 ? `${id.slice(0, 14)}…` : id;
+      }
+
+      function formatRelative(iso) {
+        if (!iso) return '—';
+        const diffSec = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+        if (diffSec < 45) return 'just now';
+        if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
+        if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
+        if (diffSec < 86400 * 30) return `${Math.floor(diffSec / 86400)}d ago`;
+        return dateFmt.format(new Date(iso));
+      }
+
+      function formatExactTime(iso) {
+        if (!iso) return '—';
+        return dateFmt.format(new Date(iso));
+      }
+
+      function lifecyclePillClass(lifecycle) {
+        switch (lifecycle) {
+          case 'Active': return 'pill pill-active';
+          case 'Disputed': return 'pill pill-disputed';
+          case 'Pending':
+          case 'Stale': return 'pill pill-pending';
+          case 'Duplicate':
+          case 'Superseded':
+          case 'Excluded': return 'pill pill-deduped';
+          default: return 'pill';
         }
-        const total = number.format(page.totalCount);
-        memoryMessage.textContent = page.totalCount ? `${total} matching ${page.totalCount === 1 ? 'record' : 'records'}` : 'No records match this view.';
-        for (const item of page.items) memories.append(memoryCard(item));
-        const hasMore = page.offset + page.limit < page.totalCount;
-        select('#previous-memory').disabled = page.offset === 0;
-        select('#next-memory').disabled = !hasMore || page.offset + page.limit > maximumOffset;
-        select('#memory-page').textContent = `${number.format(page.offset + 1)}–${number.format(page.offset + page.items.length)} of ${total}`;
-        select('#memory-pager').hidden = page.offset === 0 && !hasMore;
-        if (focusResults) select('#results-title').focus();
-      } catch (error) {
-        if (requestController.signal.aborted) return;
-        memoryMessage.className = 'error';
-        memoryMessage.textContent = `Could not load memory: ${error.message}`;
       }
-    }
-    function memoryCard(item) {
-      const card = node('article', undefined, 'candidate');
-      card.dataset.status = item.lifecycle;
-      const badges = node('div', undefined, 'badges');
-      badges.append(node('span', `${item.scopeKind} · ${item.project}`, 'pill scope-pill'));
-      for (const value of [item.kind, item.lifecycle, item.verification, item.authority]) {
-        badges.append(node('span', value, 'pill'));
+
+      function authorityPillClass(authority) {
+        return authority === 'OwnerCorrection' ? 'pill pill-owner' : 'pill';
       }
-      const preview = node('p', item.text, 'memory-text preview');
-      const metadata = node('div', undefined, 'badges');
-      const timeBadge = node('span', undefined, 'pill muted');
-      timeBadge.append(timestamp(item.submittedAtUtc));
-      metadata.append(timeBadge, node('span', `Evidence · ${item.evidence.locator}`, 'pill muted'));
-      const details = node('details');
-      details.append(
-        node('summary', 'Record details'),
-        node('p', item.text, 'memory-text'),
-        field('Submitted by', item.submittedBy),
-        field('Evidence', `${item.evidence.sourceType} · ${item.evidence.sourceId} · ${item.evidence.locator}`)
-      );
-      for (const [label, value] of [
-        ['Uncertainty', item.uncertainty], ['Valid until', item.validUntilUtc], ['Related memory', item.relatedMemoryId],
-        ['Duplicate of', item.duplicateOfMemoryId], ['Superseded by', item.supersededByMemoryId]
-      ]) {
-        if (value) details.append(field(label, value));
+
+      function verificationPillClass(verification) {
+        switch (verification) {
+          case 'Supported': return 'pill pill-active';
+          case 'Refuted':
+          case 'Contested': return 'pill pill-disputed';
+          case 'Unverified': return 'pill pill-pending';
+          default: return 'pill';
+        }
       }
-      details.ontoggle = () => { preview.hidden = details.open; };
-      const history = node('details');
-      const historyBody = node('div');
-      history.append(node('summary', 'History'), historyBody);
-      let historyLoading = false;
-      let historyLoaded = false;
-      history.ontoggle = async () => {
-        if (!history.open || historyLoaded || historyLoading) return;
-        historyLoading = true;
-        historyBody.replaceChildren(node('p', 'Loading history…', 'muted'));
+
+      function dotColorForLifecycle(lifecycle, actor) {
+        if (actor === 'local-operator') return 'dot-owner';
+        switch (lifecycle) {
+          case 'Active': return 'dot-active';
+          case 'Disputed': return 'dot-disputed';
+          case 'Pending':
+          case 'Stale': return 'dot-pending';
+          default: return 'dot-deduped';
+        }
+      }
+
+      function canMove(item) {
+        return item
+          && item.kind === 'Observation'
+          && item.authority === 'AgentObservation'
+          && item.lifecycle === 'Active'
+          && ['Unverified', 'Supported'].includes(item.verification)
+          && (!item.validUntilUtc || new Date(item.validUntilUtc) > new Date());
+      }
+
+      function canRetire(item) {
+        return item
+          && item.kind === 'Observation'
+          && item.authority === 'AgentObservation'
+          && !['Superseded', 'Excluded'].includes(item.lifecycle);
+      }
+
+      /* ---------------- HEALTH CHECK ---------------- */
+      async function loadHealth() {
+        const badge = $('#health-badge');
+        const text = $('#health-text');
+        const dot = badge.querySelector('.dot');
         try {
-          const entries = await request(`/api/memory/${encodeURIComponent(item.id)}/history`);
-          const list = node('ol', undefined, 'history-list');
-          for (const entry of entries) {
-            const row = node('li');
-            const heading = node('strong', entry.transition);
-            const context = node('small', ` · ${entry.lifecycle} / ${entry.verification} · ${entry.actor} · `);
-            context.append(timestamp(entry.atUtc));
-            row.append(heading, context, node('p', entry.reason));
-            if (entry.linkedMemoryId) {
-              row.append(field('Linked scope', entry.linkedScope), field('Linked memory', entry.linkedMemoryId));
-            }
-            list.append(row);
-          }
-          historyBody.replaceChildren(entries.length ? list : node('p', 'No history recorded.', 'muted'));
-          historyLoaded = true;
-        } catch (error) {
-          historyBody.replaceChildren(node('p', `Could not load history: ${error.message}. Reopen to retry.`, 'error'));
-        } finally {
-          historyLoading = false;
-        }
-      };
-      const controls = node('div', undefined, 'row record-details');
-      controls.append(details, history);
-      if (item.kind === 'Observation' && item.authority === 'AgentObservation') {
-        if (item.lifecycle === 'Active' && ['Unverified', 'Supported'].includes(item.verification)
-            && (!item.validUntilUtc || new Date(item.validUntilUtc) > new Date())) {
-          controls.append(scopeChangeButton(item, 'move', 'Move to scope'));
-        }
-        if (!['Superseded', 'Excluded'].includes(item.lifecycle)) {
-          controls.append(scopeChangeButton(item, 'retire', 'Retire'));
+          const h = await request('/health');
+          const healthy = h.status === 'ready' && h.backgroundWorker === 'Healthy';
+          badge.className = healthy ? 'health-pill' : 'health-pill degraded';
+          dot.className = healthy ? 'dot dot-active' : 'dot dot-pending';
+          text.textContent = healthy ? 'Worker Healthy' : `Worker ${h.backgroundWorker || h.status}`;
+        } catch {
+          badge.className = 'health-pill down';
+          dot.className = 'dot dot-disputed';
+          text.textContent = 'Worker Unreachable';
         }
       }
-      card.append(badges, preview, metadata, controls);
-      return card;
-    }
-    const scopeChangeDialog = document.querySelector('#scope-change-dialog');
-    const scopeChangeForm = document.querySelector('#scope-change-form');
-    const scopeChangeTarget = document.querySelector('#scope-change-target');
-    const scopeChangeReason = document.querySelector('#scope-change-reason');
-    const scopeChangeError = document.querySelector('#scope-change-error');
-    const scopeChangeSubmit = document.querySelector('#scope-change-submit');
-    const scopeChangeCancel = document.querySelector('#scope-change-cancel');
-    function scopeChangeButton(item, action, label) {
-      const button = node('button', label, 'secondary');
-      button.onclick = () => {
-        scopeChangeForm.reset();
-        const moving = action === 'move';
-        document.querySelector('#scope-change-title').textContent = moving ? 'Move observation to scope' : 'Retire observation';
-        document.querySelector('#scope-change-source').textContent = `Current scope · ${item.project}`;
-        document.querySelector('#scope-change-target-label').hidden = !moving;
-        scopeChangeTarget.disabled = !moving;
-        scopeChangeTarget.required = moving;
-        scopeChangeSubmit.textContent = moving ? 'Move observation' : 'Retire observation';
-        scopeChangeError.textContent = '';
-        scopeChangeForm.onsubmit = async event => {
-          event.preventDefault();
-          scopeChangeSubmit.disabled = scopeChangeCancel.disabled = true;
-          scopeChangeError.textContent = '';
-          try {
-            const { token } = await request('/api/antiforgery');
-            const body = { sourceScope: item.project, sourceScopeKind: item.scopeKind, reason: scopeChangeReason.value };
-            if (moving) body.targetScope = scopeChangeTarget.value;
-            const audit = await request(`/api/memory/${encodeURIComponent(item.id)}/${action}`, {
-              method: 'POST', headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
-              body: JSON.stringify(body)
-            });
-            scopeChangeDialog.close();
-            await Promise.all([loadOverview(), loadMemories(0, true)]);
-            const result = moving
-              ? `Moved observation to ${audit.linkedScope}.` : 'Retired observation. The record remains in history.';
-            memoryMessage.textContent = `${result} ${memoryMessage.textContent}`;
-          } catch (error) {
-            scopeChangeError.textContent = error.message;
-          } finally {
-            scopeChangeSubmit.disabled = scopeChangeCancel.disabled = false;
-          }
+
+      /* ---------------- SCOPES & KPI OVERVIEW ---------------- */
+      async function loadOverview() {
+        overviewCtrl?.abort();
+        const ctrl = new AbortController();
+        overviewCtrl = ctrl;
+        const status = $('#scope-status');
+        status.textContent = 'Loading scopes…';
+        try {
+          const scopes = await request('/api/memory/scopes', { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+          state.scopes = scopes;
+
+          const total = scopes.reduce((s, x) => s + x.totalCount, 0);
+          const active = scopes.reduce((s, x) => s + x.activeCount, 0);
+          const disputed = scopes.reduce((s, x) => s + x.disputedCount, 0);
+          const nonCurrent = scopes.reduce((s, x) => s + x.nonCurrentCount, 0);
+          const projectCount = scopes.filter(x => x.scopeKind === 'Project').length;
+          const ownerCount = scopes.filter(x => x.scopeKind === 'Owner').length;
+
+          $('#kpi-total').textContent = numFmt.format(total);
+          $('#kpi-active').textContent = numFmt.format(active);
+          $('#kpi-disputed').textContent = numFmt.format(disputed);
+          $('#kpi-non-current').textContent = numFmt.format(nonCurrent);
+          $('#kpi-scopes').textContent = `${numFmt.format(projectCount)} Project · ${numFmt.format(ownerCount)} Owner`;
+          $('#all-scopes-count').textContent = numFmt.format(active);
+          $('#chip-disputed-count').textContent = `(${numFmt.format(disputed)})`;
+
+          const disputedCard = $('#kpi-disputed-card');
+          const disputedLabel = $('#kpi-disputed-label');
+          const triageTag = $('#kpi-triage-tag');
+          disputedCard.classList.toggle('alert', disputed > 0);
+          disputedLabel.classList.toggle('disputed', disputed > 0);
+          triageTag.hidden = disputed === 0;
+
+          status.textContent = scopes.length ? '' : 'No scopes stored yet.';
+          renderScopes();
+        } catch (err) {
+          if (ctrl.signal.aborted) return;
+          status.textContent = `Failed to load scopes: ${err.message}`;
+        }
+      }
+
+      function renderScopes() {
+        const q = state.scopeFilterText.trim().toLowerCase();
+        const ownerList = $('#owner-scope-list');
+        const projectList = $('#project-scope-list');
+        ownerList.replaceChildren();
+        projectList.replaceChildren();
+
+        const owners = state.scopes.filter(s => s.scopeKind === 'Owner' && (!q || s.project.toLowerCase().includes(q)));
+        const projects = state.scopes.filter(s => s.scopeKind === 'Project' && (!q || s.project.toLowerCase().includes(q)));
+
+        $('#all-scopes-btn').setAttribute('aria-pressed', String(!state.query.project && !state.query.scopeKind));
+
+        $('#owner-scope-group').hidden = owners.length === 0;
+        for (const s of owners) ownerList.append(buildScopeButton(s, true));
+
+        $('#project-scope-group').hidden = projects.length === 0;
+        for (const s of projects) projectList.append(buildScopeButton(s, false));
+      }
+
+      function buildScopeButton(scope, isOwner) {
+        const btn = el('button', 'scope-btn');
+        btn.type = 'button';
+        btn.setAttribute('aria-pressed', String(state.query.project === scope.project));
+        btn.title = `${scope.project} — ${scope.activeCount} active, ${scope.disputedCount} disputed, ${scope.totalCount} total`;
+
+        const main = el('span', 'scope-main');
+        const titleRow = el('span', 'scope-title-row');
+
+        if (isOwner) {
+          const icon = el('span');
+          icon.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#38BDF8" stroke-width="2" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>';
+          titleRow.append(icon, el('span', 'scope-name', scope.project));
+        } else {
+          const dot = el('span', scope.disputedCount > 0 ? 'dot dot-disputed' : 'dot');
+          if (scope.disputedCount > 0) dot.title = `${scope.disputedCount} disputed`;
+          titleRow.append(dot, el('span', 'scope-name', shortScopeName(scope.project)));
+        }
+
+        main.append(titleRow);
+        if (!isOwner && shortScopeName(scope.project) !== scope.project) {
+          main.append(el('span', 'scope-path', scope.project));
+        }
+
+        const count = el('span', 'scope-count', numFmt.format(scope.activeCount));
+        btn.append(main, count);
+        btn.onclick = () => {
+          state.query.project = scope.project;
+          state.query.scopeKind = '';
+          $('#exact-scope-input').value = scope.project;
+          renderScopes();
+          loadMemories(0);
         };
-        scopeChangeDialog.showModal();
-      };
-      return button;
-    }
-    scopeChangeCancel.onclick = () => scopeChangeDialog.close();
-    scopeChangeDialog.oncancel = event => {
-      if (scopeChangeSubmit.disabled) event.preventDefault();
-    };
-    function field(label, value) { const p=document.createElement('p'); const strong=document.createElement('strong'); strong.textContent=`${label}: `; p.append(strong, document.createTextNode(esc(value))); return p; }
-    async function showSource(id, focusHeading = false) {
-      id = encodeURIComponent(id);
-      detail.replaceChildren(); const section=document.createElement('section'); section.className='panel'; section.textContent='Loading source…'; detail.append(section);
-      try {
-        const status=await request(`/api/sources/${id}/status`);
-        section.replaceChildren();
-        const heading=document.createElement('h2'); heading.textContent=status.sourceId ? `${status.sourceId} · ${status.project}` : `Archived source ${id.slice(0,16)}`; section.append(heading);
-        if (focusHeading && section.isConnected && !select('#sources-view').hidden) {
-          heading.tabIndex = -1;
-          heading.focus();
-        }
-        const locationLabel=status.sourceFormat==='openai-codex-rollout-jsonl'?'Source-reported working directory':'Source-reported project';
-        section.append(field('Archive id',id),field('Source format',status.sourceFormat),field(locationLabel,status.project),field('Source declares synthetic',status.synthetic),field('Ingestion status',status.status),field('Workflow status',status.workflow.status));
-        const original=document.createElement('a'); original.href=`/api/sources/${id}/original`; original.textContent='Download preserved original'; section.append(original);
-        if (status.status==='Failed') {
-          const failureHeading=document.createElement('h3'); failureHeading.textContent='Processing failure'; section.append(failureHeading);
-          const failure=document.createElement('p'); failure.className='error'; failure.textContent=status.failure || status.workflow.failure || 'The source could not be processed.'; section.append(failure);
-          const explanation=document.createElement('p'); explanation.className='muted'; explanation.textContent='No candidates or proposed handoff were produced. The archived original remains available above for inspection.'; section.append(explanation);
-          return;
-        }
-        if (!status.sourceId || !status.project || !status.sourceFormat || status.synthetic===null || status.synthetic===undefined) {
-          const explanation=document.createElement('p'); explanation.className='muted'; explanation.textContent='Candidates and a proposed handoff will become available after the source has been parsed.'; section.append(explanation);
-          return;
-        }
-        const [candidates,handoff]=await Promise.all([
-          request(`/api/sources/${id}/candidates`), request(`/api/sources/${id}/handoff`)
-        ]);
-        if (!section.isConnected) return;
-        const h=document.createElement('h2'); h.textContent='Proposed handoff'; detail.append(h);
-        const handoffCard=document.createElement('article'); handoffCard.append(field('Acceptance',handoff.acceptanceState),field('Scope',handoff.scope),field('Uncertainty',handoff.uncertainty));
-        handoffCard.append(field('Mail delivery evidence',handoff.mail.deliveryEvidence.length),field('Mail receipt evidence',handoff.mail.receiptEvidence.length),field('Acknowledgment evidence',handoff.mail.acknowledgmentEvidence.length),field('Accepted ownership',handoff.mail.ownershipAccepted));
-        handoffCard.append(field('Owner pause',handoff.ownerPause.state)); detail.append(handoffCard);
-        const findingsTitle=document.createElement('h2'); findingsTitle.textContent=`Reviewed findings (${handoff.findings.length})`; detail.append(findingsTitle);
-        const accepted=handoff.findings;
-        if (!accepted.length) { const p=document.createElement('p'); p.className='muted'; p.textContent='No accepted findings yet.'; detail.append(p); }
-        for (const item of accepted) detail.append(candidateCard(item));
-        const candidatesHeading=document.createElement('h2'); candidatesHeading.textContent=`Candidates for review (${candidates.length})`; detail.append(candidatesHeading);
-        for (const item of candidates) detail.append(candidateCard(item, true));
-      } catch (error) { section.className='error'; section.textContent=`Could not load source: ${error.message}`; }
-    }
-    function candidateCard(item, canReview=false) {
-      const card=document.createElement('article'); card.className='candidate'; card.dataset.status=item.reviewDecision;
-      const heading=document.createElement('h3'); heading.textContent=`${item.category} · ${item.reviewDecision} · ${item.validity}`; card.append(heading);
-      card.append(field('From',`${item.actor} · record ${item.sourceRecordId} · sequence ${item.sourceSequence}`));
-      const text=document.createElement('pre'); text.textContent=item.text; card.append(text);
-      if (item.reportedTestPassed !== null && item.reportedTestPassed !== undefined) card.append(field('Reported test result',item.reportedTestPassed ? 'passed' : 'failed'));
-      if (item.revision) card.append(field('Source revision',item.revision));
-      if (item.messageId) card.append(field('Mail message',item.messageId));
-      const evidenceUrl = URL.canParse(item.evidenceLink, location.origin)
-        ? new URL(item.evidenceLink, location.origin) : null;
-      if (evidenceUrl?.origin === location.origin && evidenceUrl.pathname.startsWith('/api/sources/')) {
-        const evidence = node('a', `Open source evidence (${item.evidenceRecordIds.join(', ')})`);
-        evidence.href = evidenceUrl.href;
-        evidence.target = '_blank';
-        evidence.rel = 'noreferrer';
-        card.append(evidence);
+        return btn;
       }
-      if (item.supersededByCandidateIds?.length) card.append(field('Superseded by',item.supersededByCandidateIds.join(', ')));
-      if (item.supersedesCandidateIds?.length) card.append(field('Supersedes',item.supersedesCandidateIds.join(', ')));
-      if (canReview && item.reviewDecision==='Pending') {
-        const row=document.createElement('div'); row.className='row';
-        for (const decision of ['Accepted','Rejected']) { const button=document.createElement('button'); button.textContent=decision; button.className=decision==='Rejected'?'secondary':''; button.onclick=()=>review(item.id,decision,button); row.append(button); }
-        card.append(row);
-      }
-      return card;
-    }
-    async function review(id, decision, button) {
-      button.disabled=true;
-      try {
-        const result=await request('/api/candidates/review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({candidateId:id,decision,reviewer:'local-reviewer'})});
-        if (result.reviewPersisted) {
-          reviewMessage.textContent='This review decision was already saved.';
-          await refresh(); await showSource(result.candidate.archiveId);
-          return;
-        }
 
-        reviewMessage.textContent='Review queued for durable processing…';
-        for (let attempt=0; attempt<12; attempt++) {
-          await new Promise(resolve=>setTimeout(resolve,500));
-          try {
-            const candidates=await request(`/api/sources/${encodeURIComponent(result.archiveId)}/candidates`);
-            const current=candidates.find(candidate=>candidate.id===result.candidateId);
-            if (current && current.reviewDecision===decision) {
-              reviewMessage.textContent=`Review ${decision.toLowerCase()} and saved.`;
-              await refresh(); await showSource(result.archiveId);
-              return;
+      /* ---------------- MEMORY LIST ---------------- */
+      function syncChips() {
+        for (const chip of $$('#lifecycle-chips .chip')) {
+          chip.setAttribute('aria-pressed', String(chip.dataset.chip === state.activeChip));
+        }
+      }
+
+      async function loadMemories(nextOffset, focusList = false) {
+        memoryCtrl?.abort();
+        const ctrl = new AbortController();
+        memoryCtrl = ctrl;
+        state.offset = nextOffset;
+
+        const params = new URLSearchParams();
+        if (state.query.q.trim()) params.set('q', state.query.q.trim());
+        if (state.query.project.trim()) params.set('project', state.query.project.trim());
+        if (state.query.scopeKind) params.set('scopeKind', state.query.scopeKind);
+        if (state.query.lifecycle) params.set('lifecycle', state.query.lifecycle);
+        if (state.query.kind) params.set('kind', state.query.kind);
+        if (state.query.verification) params.set('verification', state.query.verification);
+        if (state.query.sort) params.set('sort', state.query.sort);
+        params.set('limit', String(pageSize));
+        params.set('offset', String(nextOffset));
+
+        $('#active-scope-label').textContent = state.query.project ? `Scope: ${state.query.project}` : 'All Scopes';
+        $('#memory-status').textContent = 'Loading records…';
+        $('#memory-pager').hidden = true;
+
+        try {
+          const page = await request(`/api/memory/search?${params}`, { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+
+          if (page.items.length === 0 && nextOffset > 0 && page.totalCount > 0) {
+            const lastOffset = Math.max(0, Math.floor((page.totalCount - 1) / pageSize) * pageSize);
+            loadMemories(Math.min(nextOffset - pageSize, lastOffset), focusList);
+            return;
+          }
+
+          state.memories = page.items;
+          state.totalMemories = page.totalCount;
+
+          $('#memory-status').textContent = page.totalCount
+            ? `${numFmt.format(page.totalCount)} matching ${page.totalCount === 1 ? 'record' : 'records'}`
+            : 'No records match this view.';
+
+          const hasMore = page.offset + page.limit < page.totalCount;
+          $('#prev-page').disabled = page.offset === 0;
+          $('#next-page').disabled = !hasMore || page.offset + page.limit > maximumOffset;
+          $('#page-summary').textContent = page.items.length
+            ? `${numFmt.format(page.offset + 1)}–${numFmt.format(page.offset + page.items.length)} of ${numFmt.format(page.totalCount)}`
+            : '';
+          $('#memory-pager').hidden = page.offset === 0 && !hasMore;
+
+          if (!state.inspectorClosed) {
+            const stillPresent = state.selectedMemoryId && page.items.some(m => m.id === state.selectedMemoryId);
+            if (!stillPresent) {
+              if (page.items.length > 0) {
+                selectMemory(page.items[0]);
+              } else {
+                state.selectedMemoryId = null;
+                state.selectedMemory = null;
+                $('#memory-inspector').hidden = true;
+              }
             }
-            if (current && current.reviewDecision!=='Pending') {
-              reviewMessage.textContent=`Review conflict: this candidate was ${current.reviewDecision.toLowerCase()} before the queued decision was applied.`;
-              await refresh(); await showSource(result.archiveId);
-              return;
-            }
-          } catch { /* A temporary read failure does not change the queued decision. */ }
+          }
+
+          renderMemoryList();
+        } catch (err) {
+          if (ctrl.signal.aborted) return;
+          $('#memory-status').textContent = `Could not load memory: ${err.message}`;
+          const list = $('#memory-list');
+          list.replaceChildren();
+          const errBox = el('div', 'alert-banner alert-error', `Could not load memory: ${err.message}`);
+          list.append(errBox);
+        }
+      }
+
+      function getRelationInfo(item) {
+        if (item.duplicateOfMemoryId) {
+          return {
+            kind: 'duplicate',
+            verdict: 'Semantic Duplicate',
+            label: `Duplicate of ${shortId(item.duplicateOfMemoryId)}`,
+            targetId: item.duplicateOfMemoryId,
+            isDisputed: false
+          };
+        }
+        if (item.supersededByMemoryId) {
+          return {
+            kind: 'superseded',
+            verdict: 'Superseded',
+            label: `Superseded by ${shortId(item.supersededByMemoryId)}`,
+            targetId: item.supersededByMemoryId,
+            isDisputed: false
+          };
+        }
+        if (item.relatedMemoryId) {
+          const isDisputed = item.lifecycle === 'Disputed';
+          return {
+            kind: isDisputed ? 'contradicts' : 'related',
+            verdict: isDisputed ? 'Contradicts' : 'Related Memory',
+            label: isDisputed ? `Contradicts ${shortId(item.relatedMemoryId)}` : `Related to ${shortId(item.relatedMemoryId)}`,
+            targetId: item.relatedMemoryId,
+            isDisputed
+          };
+        }
+        if (item.lifecycle === 'Disputed') {
+          return { kind: 'disputed', verdict: 'Disputed Claim', label: 'Flagged Disputed', targetId: null, isDisputed: true };
+        }
+        return null;
+      }
+
+      function renderMemoryList() {
+        const container = $('#memory-list');
+        container.replaceChildren();
+
+        if (!state.memories.length) {
+          const empty = el('div', 'empty-card');
+          empty.append(
+            el('h3', '', 'No matching memories'),
+            el('p', '', 'Adjust your search query, scope selection, or reset filters to inspect stored records.')
+          );
+          container.append(empty);
+          return;
         }
 
-        reviewMessage.textContent='Review is still queued; the persisted decision is not visible yet. Refresh this source to check again.';
-        await refresh(); await showSource(result.archiveId);
-      } catch (error) { button.disabled=false; reviewMessage.textContent=`Review failed: ${error.message}`; }
-    }
-    const navigation = document.querySelectorAll('.navigation button');
-    function showView(id) {
-      for (const button of navigation) {
-        const panel = button.getAttribute('aria-controls');
-        button.setAttribute('aria-pressed', String(panel === id));
-        document.getElementById(panel).hidden = panel !== id;
-      }
-      if (id === 'sources-view' && !sourcesLoaded) refresh();
-    }
-    for (const button of navigation) button.onclick = () => showView(button.getAttribute('aria-controls'));
+        for (const item of state.memories) {
+          const card = el('article', 'memory-card' + (item.id === state.selectedMemoryId && !state.inspectorClosed ? ' selected' : ''));
+          card.tabIndex = 0;
+          card.setAttribute('role', 'button');
 
-    select('#upload').addEventListener('submit', async event => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const button = form.querySelector('button');
-      button.disabled = true;
-      uploadMessage.textContent = 'Archiving source…';
-      try {
-        const { token } = await request('/api/antiforgery');
-        const result = await request('/api/imports', {
-          method: 'POST', headers: { RequestVerificationToken: token }, body: new FormData(form)
+          const bar = el('span', 'card-bar');
+          bar.dataset.lifecycle = item.lifecycle;
+          card.append(bar);
+
+          const header = el('div', 'card-header');
+          const pills = el('div', 'pill-group');
+          pills.append(
+            el('span', lifecyclePillClass(item.lifecycle), item.lifecycle),
+            el('span', authorityPillClass(item.authority), item.authority),
+            el('span', verificationPillClass(item.verification), item.verification)
+          );
+          const scopePill = el('span', 'pill pill-scope', shortScopeName(item.project));
+          scopePill.title = item.project;
+          pills.append(scopePill);
+
+          const time = el('span', 'card-time', formatRelative(item.submittedAtUtc));
+          time.title = formatExactTime(item.submittedAtUtc);
+          header.append(pills, time);
+
+          const claim = el('p', 'card-claim', item.text);
+          card.append(header, claim);
+
+          const rel = getRelationInfo(item);
+          if (rel && rel.targetId) {
+            const relRow = el('div', 'card-relation-row');
+            const relBtn = el('button', 'relation-chip' + (rel.isDisputed ? ' disputed' : ''), (rel.isDisputed ? '⚡ ' : '↳ ') + rel.label);
+            relBtn.type = 'button';
+            relBtn.onclick = ev => {
+              ev.stopPropagation();
+              inspectMemoryById(rel.targetId);
+            };
+            relRow.append(relBtn);
+            card.append(relRow);
+          }
+
+          card.onclick = () => selectMemory(item);
+          card.onkeydown = ev => {
+            if (ev.key === 'Enter' || ev.key === ' ') {
+              ev.preventDefault();
+              selectMemory(item);
+            }
+          };
+          container.append(card);
+        }
+      }
+
+      /* ---------------- RIGHT INSPECTOR DRAWER ---------------- */
+      function selectMemory(item) {
+        state.selectedMemoryId = item.id;
+        state.selectedMemory = item;
+        state.inspectorClosed = false;
+        renderMemoryList();
+        renderInspector(item);
+      }
+
+      async function inspectMemoryById(memoryId) {
+        const local = state.memories.find(m => m.id === memoryId);
+        if (local) {
+          selectMemory(local);
+          return;
+        }
+        try {
+          const fetched = await request(`/api/memory/${encodeURIComponent(memoryId)}`);
+          selectMemory(fetched);
+        } catch (err) {
+          $('#memory-status').textContent = `Could not open linked memory ${memoryId}: ${err.message}`;
+        }
+      }
+
+      async function renderInspector(item) {
+        const drawer = $('#memory-inspector');
+        drawer.hidden = false;
+        inspectorCtrl?.abort();
+        const ctrl = new AbortController();
+        inspectorCtrl = ctrl;
+
+        drawer.replaceChildren();
+
+        // Header
+        const header = el('header', 'inspector-header');
+        const idRow = el('div', 'inspector-id-row');
+        const idLeft = el('div', '', '');
+        idLeft.style.cssText = 'display:flex;align-items:center;gap:6px;min-width:0;';
+        const idSpan = el('span', 'inspector-id', item.id);
+        idSpan.title = item.id;
+        const copyBtn = el('button', 'btn-icon');
+        copyBtn.type = 'button';
+        copyBtn.title = 'Copy memory ID';
+        copyBtn.setAttribute('aria-label', 'Copy memory ID');
+        copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>';
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(item.id).catch(() => {});
+          copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#34D399" stroke-width="2.4"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+          setTimeout(() => {
+            if (copyBtn.isConnected) {
+              copyBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>';
+            }
+          }, 1200);
+        };
+        idLeft.append(idSpan, copyBtn);
+
+        const closeBtn = el('button', 'btn-icon');
+        closeBtn.type = 'button';
+        closeBtn.setAttribute('aria-label', 'Close inspector');
+        closeBtn.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"></path><path d="m6 6 12 12"></path></svg>';
+        closeBtn.onclick = () => {
+          state.inspectorClosed = true;
+          drawer.hidden = true;
+          renderMemoryList();
+        };
+        idRow.append(idLeft, closeBtn);
+
+        const badgeRow = el('div', 'pill-group');
+        badgeRow.append(
+          el('span', lifecyclePillClass(item.lifecycle), item.lifecycle),
+          el('span', authorityPillClass(item.authority), item.authority),
+          el('span', verificationPillClass(item.verification), item.verification)
+        );
+        header.append(idRow, badgeRow);
+
+        // Body
+        const body = el('div', 'inspector-body');
+
+        // 1. Full Memory Claim
+        const claimSection = el('section');
+        claimSection.append(el('div', 'section-kicker', 'Memory Claim'), el('div', 'claim-box', item.text));
+        body.append(claimSection);
+
+        // 2. Placeholder for Conflict / Semantic Analysis (populated once history + target load)
+        const analysisSlot = el('section');
+        analysisSlot.hidden = true;
+        body.append(analysisSlot);
+
+        // 3. Provenance & Evidence
+        const provSection = el('section');
+        provSection.append(el('div', 'section-kicker', 'Provenance & Evidence'));
+        const dl = el('dl', 'kv-list');
+        const rows = [
+          ['Scope', item.project, ''],
+          ['Scope Kind', item.scopeKind, 'muted'],
+          ['Kind', item.kind, 'muted'],
+          ['Submitter', item.submittedBy, ''],
+          ['Source Type', item.evidence?.sourceType || '—', ''],
+          ['Source ID', item.evidence?.sourceId || '—', ''],
+          ['Locator', item.evidence?.locator || '—', 'primary'],
+          ['Submitted', formatExactTime(item.submittedAtUtc), 'muted']
+        ];
+        if (item.uncertainty) rows.push(['Uncertainty', item.uncertainty, 'muted']);
+        if (item.validUntilUtc) rows.push(['Valid Until', formatExactTime(item.validUntilUtc), 'muted']);
+        for (const [label, value, cls] of rows) {
+          const row = el('div', 'kv-row');
+          row.append(el('dt', '', label), el('dd', cls, value));
+          dl.append(row);
+        }
+        provSection.append(dl);
+        body.append(provSection);
+
+        // 4. Audit History
+        const histSection = el('section');
+        histSection.append(el('div', 'section-kicker', 'Audit History'));
+        const histSlot = el('div', '', '');
+        histSlot.append(el('p', 'scope-msg', 'Loading audit history…'));
+        histSection.append(histSlot);
+        body.append(histSection);
+
+        // Footer Actions
+        const footer = el('footer', 'inspector-footer');
+        const moveBtn = el('button', 'btn', 'Move Scope…');
+        moveBtn.type = 'button';
+        moveBtn.disabled = !canMove(item);
+        if (moveBtn.disabled) moveBtn.title = 'Only active, unexpired agent observations can be moved.';
+        moveBtn.onclick = () => openMoveModal(item);
+
+        const retireBtn = el('button', 'btn btn-danger', 'Retire Observation…');
+        retireBtn.type = 'button';
+        retireBtn.disabled = !canRetire(item);
+        if (retireBtn.disabled) retireBtn.title = 'This record cannot be retired in its current state.';
+        retireBtn.onclick = () => openRetireModal(item);
+
+        footer.append(moveBtn, retireBtn);
+        drawer.append(header, body, footer);
+
+        // Fetch history + optional linked target concurrently
+        const rel = getRelationInfo(item);
+        try {
+          const [history, linkedTarget] = await Promise.all([
+            request(`/api/memory/${encodeURIComponent(item.id)}/history`, { signal: ctrl.signal }),
+            rel?.targetId
+              ? request(`/api/memory/${encodeURIComponent(rel.targetId)}`, { signal: ctrl.signal }).catch(() => null)
+              : Promise.resolve(null)
+          ]);
+          if (ctrl.signal.aborted) return;
+
+          // Populate Conflict & Semantic Analysis if relevant
+          const curatorEntry = [...history].reverse().find(h =>
+            h.actor === 'Curator' || (h.reason && h.reason.includes('semantic-curator'))
+          );
+          if (rel || (curatorEntry && curatorEntry.reason?.includes('semantic-curator'))) {
+            analysisSlot.hidden = false;
+            analysisSlot.replaceChildren(el('div', 'section-kicker', 'Conflict & Semantic Analysis'));
+            const card = el('div', 'analysis-card' + (rel?.isDisputed ? ' disputed' : ''));
+            const top = el('div', 'analysis-top');
+            const verdict = el('span', 'analysis-verdict' + (rel?.isDisputed ? ' disputed' : ''), (rel?.isDisputed ? '⚡ ' : '↳ ') + (rel?.verdict || 'Curator Note'));
+            const advisorMatch = curatorEntry?.reason?.match(/\((semantic-curator:[^)]+)\)/);
+            const advisorLabel = el('span', 'mono', advisorMatch ? advisorMatch[1] : (curatorEntry?.actor || 'Curator'));
+            advisorLabel.style.cssText = 'font-size:11px;color:var(--text-muted);';
+            top.append(verdict, advisorLabel);
+            card.append(top);
+
+            if (curatorEntry?.reason) {
+              card.append(el('p', 'analysis-rationale', curatorEntry.reason));
+            }
+            if (linkedTarget) {
+              const previewBtn = el('button', 'target-preview');
+              previewBtn.type = 'button';
+              const pTop = el('div', 'target-preview-top');
+              const pId = el('span', 'mono', `${shortId(linkedTarget.id)} · ${linkedTarget.lifecycle}`);
+              pId.style.cssText = 'font-size:11px;color:var(--primary);';
+              const pGo = el('span', '', 'Inspect →');
+              pGo.style.cssText = 'font-size:10.5px;color:var(--text-muted);';
+              pTop.append(pId, pGo);
+              previewBtn.append(pTop, el('p', 'target-preview-text', linkedTarget.text));
+              previewBtn.onclick = () => selectMemory(linkedTarget);
+              card.append(previewBtn);
+            }
+            analysisSlot.append(card);
+          }
+
+          // Populate Audit Timeline (newest first)
+          histSlot.replaceChildren();
+          if (!history.length) {
+            histSlot.append(el('p', 'scope-msg', 'No audit history recorded.'));
+          } else {
+            const ol = el('ol', 'timeline');
+            for (const entry of [...history].reverse()) {
+              const li = el('li', 'timeline-item');
+              const dot = el('span', `timeline-dot ${dotColorForLifecycle(entry.lifecycle, entry.actor)}`);
+              const top = el('div', 'timeline-top');
+              top.append(
+                el('span', 'timeline-title', `${entry.transition} · ${entry.lifecycle}`),
+                el('span', 'timeline-time', formatRelative(entry.atUtc))
+              );
+              top.lastChild.title = formatExactTime(entry.atUtc);
+              const actor = el('span', 'timeline-actor', `${entry.actor} · ${entry.verification}`);
+              const reason = el('p', 'timeline-reason', entry.reason);
+              li.append(dot, top, actor, reason);
+              if (entry.linkedMemoryId) {
+                const linkBtn = el('button', 'relation-chip', `Linked: ${shortId(entry.linkedMemoryId)}${entry.linkedScope ? ` (${shortScopeName(entry.linkedScope)})` : ''}`);
+                linkBtn.type = 'button';
+                linkBtn.style.marginTop = '6px';
+                linkBtn.onclick = () => inspectMemoryById(entry.linkedMemoryId);
+                li.append(linkBtn);
+              }
+              ol.append(li);
+            }
+            histSlot.append(ol);
+          }
+        } catch (err) {
+          if (ctrl.signal.aborted) return;
+          histSlot.replaceChildren(el('div', 'alert-banner alert-error', `Could not load history: ${err.message}`));
+        }
+      }
+
+      /* ---------------- MOVE & RETIRE MODALS ---------------- */
+      function openMoveModal(item) {
+        state.modalItem = item;
+        $('#move-form').reset();
+        $('#move-summary-id').textContent = shortId(item.id);
+        $('#move-summary-id').title = item.id;
+        const pills = $('#move-summary-pills');
+        pills.replaceChildren(
+          el('span', lifecyclePillClass(item.lifecycle), item.lifecycle),
+          el('span', verificationPillClass(item.verification), item.verification)
+        );
+        $('#move-summary-text').textContent = item.text;
+        $('#move-source-scope').textContent = item.project;
+        $('#move-source-kind').textContent = item.scopeKind;
+        $('#move-char-count').textContent = '0 / 1000';
+        $('#move-error').hidden = true;
+
+        const suggestions = $('#move-scope-suggestions');
+        suggestions.replaceChildren();
+        const candidateScopes = state.scopes
+          .filter(s => s.project !== item.project)
+          .slice(0, 6);
+        for (const s of candidateScopes) {
+          const chip = el('button', 'pick-chip mono' + (s.scopeKind === 'Owner' ? ' owner' : ''), s.project);
+          chip.type = 'button';
+          chip.onclick = () => {
+            $('#move-target-input').value = s.project;
+            $('#move-target-input').focus();
+          };
+          suggestions.append(chip);
+        }
+
+        $('#move-modal').showModal();
+        $('#move-target-input').focus();
+      }
+
+      function openRetireModal(item) {
+        state.modalItem = item;
+        $('#retire-form').reset();
+        $('#retire-summary-id').textContent = shortId(item.id);
+        $('#retire-summary-id').title = item.id;
+        const pills = $('#retire-summary-pills');
+        pills.replaceChildren(
+          el('span', lifecyclePillClass(item.lifecycle), item.lifecycle),
+          el('span', verificationPillClass(item.verification), item.verification)
+        );
+        $('#retire-summary-text').textContent = item.text;
+        $('#retire-source-scope').textContent = item.project;
+        $('#retire-char-count').textContent = '0 / 1000';
+        $('#retire-error').hidden = true;
+
+        $('#retire-modal').showModal();
+        $('#retire-reason-input').focus();
+      }
+
+      $('#move-reason-input').addEventListener('input', e => {
+        $('#move-char-count').textContent = `${e.target.value.length} / 1000`;
+      });
+      $('#retire-reason-input').addEventListener('input', e => {
+        $('#retire-char-count').textContent = `${e.target.value.length} / 1000`;
+      });
+      for (const chip of $$('#retire-reason-chips .pick-chip')) {
+        chip.onclick = () => {
+          const input = $('#retire-reason-input');
+          input.value = chip.dataset.reason;
+          $('#retire-char-count').textContent = `${input.value.length} / 1000`;
+          input.focus();
+        };
+      }
+
+      for (const btn of $$('[data-close]')) {
+        btn.onclick = () => {
+          const dlg = document.getElementById(btn.dataset.close);
+          if (dlg?.open) dlg.close();
+        };
+      }
+
+      $('#move-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const item = state.modalItem;
+        if (!item) return;
+        const targetScope = $('#move-target-input').value.trim();
+        const reason = $('#move-reason-input').value.trim();
+        const errBox = $('#move-error');
+        if (!targetScope || targetScope === item.project) {
+          errBox.textContent = 'Enter a target scope distinct from the current source scope before moving.';
+          errBox.hidden = false;
+          return;
+        }
+        if (!reason) {
+          errBox.textContent = 'An audit reason is required.';
+          errBox.hidden = false;
+          return;
+        }
+        errBox.hidden = true;
+        const submitBtn = $('#move-submit-btn');
+        submitBtn.disabled = true;
+        try {
+          const { token } = await request('/api/antiforgery');
+          const audit = await request(`/api/memory/${encodeURIComponent(item.id)}/move`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
+            body: JSON.stringify({
+              sourceScope: item.project,
+              sourceScopeKind: item.scopeKind,
+              targetScope,
+              reason
+            })
+          });
+          $('#move-modal').close();
+          await Promise.all([loadOverview(), loadMemories(state.offset)]);
+          $('#memory-status').textContent = `Moved observation to ${audit.linkedScope}.`;
+          if (audit.linkedMemoryId) inspectMemoryById(audit.linkedMemoryId);
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.hidden = false;
+        } finally {
+          submitBtn.disabled = false;
+        }
+      });
+
+      $('#retire-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const item = state.modalItem;
+        if (!item) return;
+        const reason = $('#retire-reason-input').value.trim();
+        const errBox = $('#retire-error');
+        if (!reason) {
+          errBox.textContent = 'An audit reason is required.';
+          errBox.hidden = false;
+          return;
+        }
+        errBox.hidden = true;
+        const submitBtn = $('#retire-submit-btn');
+        submitBtn.disabled = true;
+        try {
+          const { token } = await request('/api/antiforgery');
+          await request(`/api/memory/${encodeURIComponent(item.id)}/retire`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
+            body: JSON.stringify({
+              sourceScope: item.project,
+              sourceScopeKind: item.scopeKind,
+              reason
+            })
+          });
+          $('#retire-modal').close();
+          await Promise.all([loadOverview(), loadMemories(state.offset)]);
+          $('#memory-status').textContent = 'Retired observation. Record remains inspectable in history.';
+          inspectMemoryById(item.id);
+        } catch (err) {
+          errBox.textContent = err.message;
+          errBox.hidden = false;
+        } finally {
+          submitBtn.disabled = false;
+        }
+      });
+
+      /* ---------------- SOURCES & REVIEW ---------------- */
+      async function loadSources() {
+        state.sourcesLoaded = true;
+        sourcesCtrl?.abort();
+        const ctrl = new AbortController();
+        sourcesCtrl = ctrl;
+        try {
+          const rows = await request('/api/dashboard', { signal: ctrl.signal });
+          if (ctrl.signal.aborted) return;
+          state.sources = rows;
+
+          const reviewed = rows.filter(r => r.status === 'Reviewed').length;
+          const attention = rows.filter(r => r.status !== 'Reviewed').length;
+          const totalCandidates = rows.reduce((s, r) => s + (r.candidateCount || 0), 0);
+
+          $('#src-kpi-total').textContent = numFmt.format(rows.length);
+          $('#src-kpi-reviewed').textContent = numFmt.format(reviewed);
+          $('#src-kpi-attention').textContent = numFmt.format(attention);
+          $('#src-kpi-candidates').textContent = numFmt.format(totalCandidates);
+
+          renderSourcesList();
+          renderImportHistory();
+        } catch (err) {
+          if (ctrl.signal.aborted) return;
+          const list = $('#sources-list');
+          list.replaceChildren(el('div', 'alert-banner alert-error', `Could not load sources: ${err.message}`));
+        }
+      }
+
+      function sourceStatusPill(status) {
+        if (status === 'Reviewed') return 'pill pill-active';
+        if (status === 'Failed') return 'pill pill-disputed';
+        return 'pill pill-pending';
+      }
+
+      function renderSourcesList() {
+        const list = $('#sources-list');
+        list.replaceChildren();
+
+        const filtered = state.sources.filter(r => {
+          if (state.sourceFilter === 'all') return true;
+          if (state.sourceFilter === 'Pending') return r.status !== 'Reviewed' && r.status !== 'Failed';
+          return r.status === state.sourceFilter;
         });
-        uploadMessage.textContent = `Archived ${result.archiveId}.`;
-        reviewMessage.textContent = `Source archived and original bytes preserved. Workflow ${result.workflowStatus}.`;
-        form.reset();
-        const refreshed = refresh();
-        showView('sources-view');
-        await showSource(result.archiveId, true);
-        await refreshed;
-      } catch (error) {
-        uploadMessage.textContent = `Import request ended with: ${error.message}. Check Sources & review for archived sources.`;
-        if (sourcesLoaded) await refresh();
-      } finally {
-        button.disabled = false;
+
+        for (const chip of $$('#source-filter-chips .chip')) {
+          chip.setAttribute('aria-pressed', String(chip.dataset.srcChip === state.sourceFilter));
+        }
+
+        if (!filtered.length) {
+          const empty = el('div', 'empty-card');
+          empty.append(
+            el('h3', '', state.sources.length ? 'No sources match this filter' : 'No sources archived yet'),
+            el('p', '', 'Use the Import tab to archive a synthetic JSON fixture or Codex JSONL export.')
+          );
+          list.append(empty);
+          return;
+        }
+
+        for (const row of filtered) {
+          const btn = el('button', 'source-row' + (row.archiveId === state.selectedArchiveId ? ' selected' : ''));
+          btn.type = 'button';
+
+          const left = el('div');
+          left.style.cssText = 'display:flex;flex-direction:column;gap:4px;min-width:0;';
+          const top = el('div', 'pill-group');
+          const name = el('span', 'mono', row.sourceId || row.archiveId.slice(0, 16));
+          name.style.cssText = 'font-size:12.5px;font-weight:500;color:var(--text);';
+          top.append(name, el('span', sourceStatusPill(row.status), row.status));
+          if (row.project) top.append(el('span', 'pill pill-scope', shortScopeName(row.project)));
+          left.append(top);
+
+          const sub = el('span', 'mono', row.project || 'Unparsed archive');
+          sub.style.cssText = 'font-size:11px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+          left.append(sub);
+          if (row.failure) {
+            const fail = el('span', '', `Failure: ${row.failure}`);
+            fail.style.cssText = 'font-size:11.5px;color:var(--disputed-text);';
+            left.append(fail);
+          }
+
+          const right = el('div');
+          right.style.cssText = 'display:flex;align-items:center;gap:18px;flex-shrink:0;';
+          const cands = el('div');
+          cands.style.textAlign = 'right';
+          cands.append(
+            el('div', 'mono', numFmt.format(row.candidateCount || 0)),
+            el('div', '', 'candidates')
+          );
+          cands.lastChild.style.cssText = 'font-size:10px;color:var(--text-muted);';
+          right.append(cands);
+
+          btn.append(left, right);
+          btn.onclick = () => showSourceDetail(row.archiveId);
+          list.append(btn);
+        }
       }
-    });
-    memoryForm.addEventListener('submit', event => { event.preventDefault(); applyFilters(); });
-    for (const filter of memoryForm.querySelectorAll('select')) filter.onchange = applyFilters;
-    select('#reset-memory').onclick = () => { memoryForm.reset(); applyFilters(); };
-    select('#all-scopes').onclick = () => chooseScope('');
-    select('#next-memory').onclick = () => loadMemories(offset + pageSize, true);
-    select('#previous-memory').onclick = () => loadMemories(offset - pageSize, true);
-    select('#refresh-memory').onclick = () => { loadOverview(); loadMemories(offset); };
-    select('#refresh').onclick = refresh;
-    loadOverview();
-    applyFilters();
+
+      async function showSourceDetail(archiveId) {
+        state.selectedArchiveId = archiveId;
+        renderSourcesList();
+        const aside = $('#source-inspector');
+        aside.replaceChildren();
+        const loading = el('div', 'inspector-body');
+        loading.append(el('p', 'scope-msg', 'Loading source details…'));
+        aside.append(loading);
+
+        try {
+          const encoded = encodeURIComponent(archiveId);
+          const status = await request(`/api/sources/${encoded}/status`);
+          aside.replaceChildren();
+
+          const header = el('header', 'inspector-header');
+          const top = el('div', 'inspector-id-row');
+          const title = el('span', 'mono', status.sourceId || archiveId.slice(0, 16));
+          title.style.cssText = 'font-size:12.5px;font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+          top.append(title, el('span', sourceStatusPill(status.status), status.status));
+          header.append(top, el('span', 'inspector-id', archiveId));
+
+          const body = el('div', 'inspector-body');
+
+          const cfgSec = el('section');
+          cfgSec.append(el('div', 'section-kicker', 'Source Metadata'));
+          const dl = el('dl', 'kv-list');
+          const locLabel = status.sourceFormat === 'openai-codex-rollout-jsonl' ? 'Working Dir' : 'Project';
+          for (const [k, v] of [
+            ['Format', status.sourceFormat || '—'],
+            [locLabel, status.project || '—'],
+            ['Synthetic', status.synthetic === null || status.synthetic === undefined ? '—' : String(status.synthetic)],
+            ['Workflow', status.workflow?.status || '—']
+          ]) {
+            const r = el('div', 'kv-row');
+            r.append(el('dt', '', k), el('dd', '', v));
+            dl.append(r);
+          }
+          cfgSec.append(dl);
+          const origLink = el('a', 'btn', 'Download Preserved Original');
+          origLink.href = `/api/sources/${encoded}/original`;
+          origLink.style.marginTop = '10px';
+          cfgSec.append(origLink);
+          body.append(cfgSec);
+
+          if (status.status === 'Failed') {
+            body.append(el('div', 'alert-banner alert-error', status.failure || status.workflow?.failure || 'Processing failed.'));
+            aside.append(header, body);
+            return;
+          }
+
+          if (status.sourceId && status.project && status.sourceFormat && status.synthetic !== null && status.synthetic !== undefined) {
+            const [candidates, handoff] = await Promise.all([
+              request(`/api/sources/${encoded}/candidates`),
+              request(`/api/sources/${encoded}/handoff`)
+            ]);
+
+            const handoffSec = el('section');
+            handoffSec.append(el('div', 'section-kicker', 'Proposed Handoff'));
+            const hdl = el('dl', 'kv-list');
+            for (const [k, v] of [
+              ['Acceptance', handoff.acceptanceState],
+              ['Scope', handoff.scope],
+              ['Uncertainty', handoff.uncertainty],
+              ['Owner Pause', handoff.ownerPause?.state || '—'],
+              ['Findings', String(handoff.findings?.length || 0)]
+            ]) {
+              const r = el('div', 'kv-row');
+              r.append(el('dt', '', k), el('dd', '', v));
+              hdl.append(r);
+            }
+            handoffSec.append(hdl);
+            body.append(handoffSec);
+
+            const candSec = el('section');
+            candSec.append(el('div', 'section-kicker', `Candidates for Review (${candidates.length})`));
+            if (!candidates.length) {
+              candSec.append(el('p', 'scope-msg', 'No candidates extracted.'));
+            } else {
+              const stack = el('div');
+              stack.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
+              for (const item of candidates) stack.append(buildCandidateCard(item, archiveId));
+              candSec.append(stack);
+            }
+            body.append(candSec);
+          }
+
+          aside.append(header, body);
+        } catch (err) {
+          aside.replaceChildren();
+          const b = el('div', 'inspector-body');
+          b.append(el('div', 'alert-banner alert-error', `Could not load source: ${err.message}`));
+          aside.append(b);
+        }
+      }
+
+      function buildCandidateCard(item, archiveId) {
+        const card = el('article', 'candidate-card');
+        const bar = el('span', 'card-bar');
+        bar.dataset.lifecycle = item.reviewDecision === 'Accepted' ? 'Active' : (item.reviewDecision === 'Rejected' ? 'Disputed' : 'Pending');
+        card.append(bar);
+
+        const top = el('div', 'pill-group');
+        top.append(
+          el('span', item.reviewDecision === 'Accepted' ? 'pill pill-active' : (item.reviewDecision === 'Rejected' ? 'pill pill-disputed' : 'pill pill-pending'), item.reviewDecision),
+          el('span', 'pill', item.category),
+          el('span', 'pill', item.validity)
+        );
+        card.append(top);
+
+        const from = el('div', 'mono', `${item.actor} · record ${item.sourceRecordId} · seq ${item.sourceSequence}`);
+        from.style.cssText = 'font-size:10.5px;color:var(--text-muted);';
+        card.append(from, el('pre', 'candidate-pre', item.text));
+
+        if (item.evidenceLink) {
+          try {
+            const url = new URL(item.evidenceLink, location.origin);
+            if (url.origin === location.origin && url.pathname.startsWith('/api/sources/')) {
+              const a = el('a', 'mono', `Open evidence (${(item.evidenceRecordIds || []).join(', ')})`);
+              a.style.fontSize = '11px';
+              a.href = url.href;
+              a.target = '_blank';
+              a.rel = 'noreferrer';
+              card.append(a);
+            }
+          } catch { /* ignore invalid link */ }
+        }
+
+        if (item.reviewDecision === 'Pending') {
+          const actions = el('div');
+          actions.style.cssText = 'display:flex;gap:8px;margin-top:4px;';
+          const accept = el('button', 'btn btn-emerald', 'Accept');
+          accept.type = 'button';
+          accept.onclick = () => submitCandidateReview(item.id, 'Accepted', archiveId, accept, reject);
+          const reject = el('button', 'btn btn-danger', 'Reject');
+          reject.type = 'button';
+          reject.onclick = () => submitCandidateReview(item.id, 'Rejected', archiveId, accept, reject);
+          actions.append(accept, reject);
+          card.append(actions);
+        }
+        return card;
+      }
+
+      async function submitCandidateReview(candidateId, decision, archiveId, btnA, btnB) {
+        btnA.disabled = btnB.disabled = true;
+        const banner = $('#review-status-banner');
+        banner.className = 'alert-banner alert-info';
+        banner.textContent = `Submitting ${decision.toLowerCase()} decision…`;
+        banner.hidden = false;
+        try {
+          const result = await request('/api/candidates/review', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ candidateId, decision, reviewer: 'local-reviewer' })
+          });
+          if (result.reviewPersisted) {
+            banner.className = 'alert-banner alert-success';
+            banner.textContent = 'This review decision was already saved.';
+            await Promise.all([loadSources(), showSourceDetail(archiveId)]);
+            return;
+          }
+          banner.textContent = 'Review queued for durable processing…';
+          for (let i = 0; i < 12; i++) {
+            await new Promise(r => setTimeout(r, 500));
+            try {
+              const candidates = await request(`/api/sources/${encodeURIComponent(result.archiveId)}/candidates`);
+              const current = candidates.find(c => c.id === result.candidateId);
+              if (current && current.reviewDecision === decision) {
+                banner.className = 'alert-banner alert-success';
+                banner.textContent = `Review ${decision.toLowerCase()} and saved.`;
+                await Promise.all([loadSources(), showSourceDetail(archiveId)]);
+                return;
+              }
+              if (current && current.reviewDecision !== 'Pending') {
+                banner.className = 'alert-banner alert-error';
+                banner.textContent = `Review conflict: already ${current.reviewDecision.toLowerCase()}.`;
+                await Promise.all([loadSources(), showSourceDetail(archiveId)]);
+                return;
+              }
+            } catch { /* retry poll */ }
+          }
+          banner.textContent = 'Review is still queued. Refresh this source to check again.';
+          await Promise.all([loadSources(), showSourceDetail(archiveId)]);
+        } catch (err) {
+          btnA.disabled = btnB.disabled = false;
+          banner.className = 'alert-banner alert-error';
+          banner.textContent = `Review failed: ${err.message}`;
+        }
+      }
+
+      /* ---------------- IMPORT TAB ---------------- */
+      function renderImportHistory() {
+        const list = $('#import-history-list');
+        list.replaceChildren();
+        $('#import-batch-count').textContent = numFmt.format(state.sources.length);
+
+        if (!state.sources.length) {
+          list.append(el('li', 'timeline-item', 'No archived sources yet.'));
+          return;
+        }
+        for (const row of state.sources.slice(0, 12)) {
+          const li = el('li', 'timeline-item');
+          const dotCls = row.status === 'Reviewed' ? 'dot-active' : (row.status === 'Failed' ? 'dot-disputed' : 'dot-pending');
+          const top = el('div', 'timeline-top');
+          top.append(
+            el('span', 'timeline-title mono', row.sourceId || row.archiveId.slice(0, 14)),
+            el('span', 'timeline-time', row.workflow?.createdAt ? formatRelative(row.workflow.createdAt) : '')
+          );
+          const actor = el('span', 'timeline-actor', `${row.status} · ${row.candidateCount || 0} candidates`);
+          const detail = el('p', 'timeline-reason', row.project || 'Unparsed archive');
+          li.append(el('span', `timeline-dot ${dotCls}`), top, actor, detail);
+          list.append(li);
+        }
+      }
+
+      function updateSelectedFile(file) {
+        if (!file) {
+          $('#import-filename').textContent = 'No file selected';
+          $('#import-filesize').hidden = true;
+          $('#import-submit').disabled = true;
+          return;
+        }
+        $('#import-filename').textContent = file.name;
+        $('#import-filesize').textContent = `${(file.size / 1024).toFixed(1)} KB`;
+        $('#import-filesize').hidden = false;
+        $('#import-submit').disabled = false;
+      }
+
+      const fileInput = $('#import-file-input');
+      const dropzone = $('#import-dropzone');
+      fileInput.addEventListener('change', () => updateSelectedFile(fileInput.files?.[0]));
+      dropzone.addEventListener('dragover', e => { e.preventDefault(); dropzone.classList.add('dragover'); });
+      dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+      dropzone.addEventListener('drop', e => {
+        e.preventDefault();
+        dropzone.classList.remove('dragover');
+        if (e.dataTransfer?.files?.length) {
+          fileInput.files = e.dataTransfer.files;
+          updateSelectedFile(fileInput.files[0]);
+        }
+      });
+
+      $('#import-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const submitBtn = $('#import-submit');
+        const status = $('#import-status');
+        submitBtn.disabled = true;
+        status.textContent = 'Archiving source…';
+        try {
+          const { token } = await request('/api/antiforgery');
+          const result = await request('/api/imports', {
+            method: 'POST',
+            headers: { RequestVerificationToken: token },
+            body: new FormData(e.currentTarget)
+          });
+          status.textContent = `Archived ${result.archiveId}.`;
+          e.currentTarget.reset();
+          updateSelectedFile(null);
+          showView('sources-view');
+          await loadSources();
+          await showSourceDetail(result.archiveId);
+        } catch (err) {
+          status.textContent = `Import failed: ${err.message}`;
+          submitBtn.disabled = false;
+        }
+      });
+
+      /* ---------------- NAVIGATION & FILTER WIRING ---------------- */
+      function showView(id) {
+        state.view = id;
+        for (const tab of $$('.nav-tab')) {
+          const target = tab.getAttribute('aria-controls');
+          tab.setAttribute('aria-pressed', String(target === id));
+          document.getElementById(target).hidden = target !== id;
+        }
+        if ((id === 'sources-view' || id === 'import-view') && !state.sourcesLoaded) {
+          loadSources();
+        }
+      }
+
+      for (const tab of $$('.nav-tab')) {
+        tab.onclick = () => showView(tab.getAttribute('aria-controls'));
+      }
+
+      $('#refresh-all').onclick = () => {
+        loadHealth();
+        if (state.view === 'memory-view') {
+          loadOverview();
+          loadMemories(state.offset);
+        } else {
+          loadSources();
+          if (state.selectedArchiveId) showSourceDetail(state.selectedArchiveId);
+        }
+      };
+
+      $('#scope-filter').addEventListener('input', e => {
+        state.scopeFilterText = e.target.value;
+        renderScopes();
+      });
+
+      $('#all-scopes-btn').onclick = () => {
+        state.query.project = '';
+        state.query.scopeKind = '';
+        $('#exact-scope-input').value = '';
+        renderScopes();
+        loadMemories(0);
+      };
+
+      for (const kpi of $$('#memory-view .kpi-card[data-kpi]')) {
+        kpi.onclick = () => {
+          const val = kpi.dataset.kpi;
+          if (val === 'scopes') {
+            $('#scope-filter').focus();
+            return;
+          }
+          applyQuickChip(val);
+        };
+      }
+
+      function applyQuickChip(chip) {
+        state.activeChip = chip;
+        state.query.lifecycle = '';
+        if (chip === 'Correction') {
+          state.query.kind = 'Correction';
+          $('#filter-kind').value = 'Correction';
+        } else {
+          if (state.query.kind === 'Correction' && chip !== 'Correction') {
+            state.query.kind = '';
+            $('#filter-kind').value = '';
+          }
+          if (chip !== 'all') state.query.lifecycle = chip;
+        }
+        syncChips();
+        loadMemories(0);
+      }
+
+      for (const chip of $$('#lifecycle-chips .chip')) {
+        chip.onclick = () => applyQuickChip(chip.dataset.chip);
+      }
+
+      $('#memory-search').addEventListener('input', e => {
+        state.query.q = e.target.value;
+        clearTimeout(searchDebounce);
+        searchDebounce = setTimeout(() => loadMemories(0), 220);
+      });
+
+      $('#memory-filter-form').addEventListener('submit', e => {
+        e.preventDefault();
+        state.query.q = $('#memory-search').value;
+        state.query.project = $('#exact-scope-input').value.trim();
+        renderScopes();
+        loadMemories(0);
+      });
+
+      $('#filter-verification').addEventListener('change', e => {
+        state.query.verification = e.target.value;
+        loadMemories(0);
+      });
+
+      $('#filter-kind').addEventListener('change', e => {
+        state.query.kind = e.target.value;
+        if (state.activeChip === 'Correction' && e.target.value !== 'Correction') {
+          state.activeChip = state.query.lifecycle || 'all';
+          syncChips();
+        }
+        loadMemories(0);
+      });
+
+      $('#filter-sort').addEventListener('change', e => {
+        state.query.sort = e.target.value;
+        loadMemories(0);
+      });
+
+      $('#toggle-exact-scope').onclick = () => {
+        const bar = $('#exact-scope-bar');
+        const opening = bar.hidden;
+        bar.hidden = !opening;
+        $('#toggle-exact-scope').setAttribute('aria-pressed', String(opening));
+        if (opening) $('#exact-scope-input').focus();
+      };
+
+      $('#reset-filters').onclick = () => {
+        state.activeChip = 'all';
+        state.query = { q: '', project: '', scopeKind: '', lifecycle: '', kind: '', verification: '', sort: 'newest' };
+        $('#memory-search').value = '';
+        $('#exact-scope-input').value = '';
+        $('#filter-verification').value = '';
+        $('#filter-kind').value = '';
+        $('#filter-sort').value = 'newest';
+        syncChips();
+        renderScopes();
+        loadMemories(0);
+      };
+
+      $('#prev-page').onclick = () => loadMemories(Math.max(0, state.offset - pageSize), true);
+      $('#next-page').onclick = () => loadMemories(state.offset + pageSize, true);
+
+      for (const chip of $$('#source-filter-chips .chip')) {
+        chip.onclick = () => { state.sourceFilter = chip.dataset.srcChip; renderSourcesList(); };
+      }
+      for (const kpi of $$('#sources-view .kpi-card[data-source-filter]')) {
+        kpi.onclick = () => { state.sourceFilter = kpi.dataset.sourceFilter; renderSourcesList(); };
+      }
+
+      document.addEventListener('keydown', e => {
+        const tag = document.activeElement?.tagName;
+        if (e.key === '/' && tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && state.view === 'memory-view') {
+          e.preventDefault();
+          $('#memory-search').focus();
+        }
+      });
+
+      // Initial boot
+      loadHealth();
+      loadOverview();
+      loadMemories(0);
+    })();
   </script>
 </body>
 </html>
