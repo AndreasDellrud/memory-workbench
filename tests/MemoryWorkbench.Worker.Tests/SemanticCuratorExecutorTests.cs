@@ -34,6 +34,39 @@ public sealed class CliSemanticCuratorAdvisorTests
         Assert.IsType<CliSemanticCuratorAdvisor>(advisor);
     }
 
+    [Theory]
+    [InlineData(true, "copilot", "agy,codex", "copilot", "outside", "agy,codex")]
+    [InlineData(true, "agy", "copilot", "agy", "outside", "copilot")]
+    [InlineData(true, "copilot", null, "copilot", "outside", "agy,codex")]
+    [InlineData(true, "agy", "", "agy", "outside", "")]
+    [InlineData(true, "", "agy,codex", null, "Unknown", "agy,codex")]
+    [InlineData(true, "unknown-sensitive-value", "agy,unknown-sensitive-value", null, "Unknown", "agy")]
+    [InlineData(false, "copilot", "copilot", "copilot", "Disabled", "copilot")]
+    [InlineData(true, " Copilot ", " COPILOT , copilot, ", "copilot", null, "copilot")]
+    [InlineData(true, "codex", null, "codex", null, "agy,codex")]
+    public void Configuration_selects_only_known_allowlisted_providers_and_reports_safe_status(
+        bool enabled, string provider, string? allowlist, string? expectedProvider, string? reason,
+        string expectedAllowlist)
+    {
+        var advisor = CliSemanticCuratorAdvisor.FromConfiguration(
+            Config(enabled, provider, allowlist), out var status);
+
+        Assert.Equal(enabled, status.Enabled);
+        Assert.Equal(expectedProvider, status.Provider);
+        Assert.Equal(expectedAllowlist, string.Join(',', status.AllowedProviders));
+        Assert.Equal(reason is null, status.Active);
+        if (reason is null)
+        {
+            Assert.IsType<CliSemanticCuratorAdvisor>(advisor);
+            Assert.Null(status.Reason);
+        }
+        else
+        {
+            Assert.Same(NoOpSemanticCuratorAdvisor.Instance, advisor);
+            Assert.Contains(reason, status.Reason);
+        }
+    }
+
     [Fact]
     public async Task Advisor_fails_open_to_empty_when_executable_is_missing()
     {
@@ -43,7 +76,73 @@ public sealed class CliSemanticCuratorAdvisorTests
             Provider = "agy",
             Executable = "/nonexistent/memory-workbench-missing-binary"
         });
-        var now = DateTimeOffset.UtcNow;
+        var (pending, active) = Records();
+        var result = await advisor.AdviseAsync(active.Project, [pending], [active]);
+        Assert.Empty(result);
+    }
+
+    [Fact]
+    public async Task Copilot_runs_without_tools_and_parses_assessments_from_silent_stdout()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        using var fixture = new CopilotFixture("""
+            printf '%s\n' '```json'
+            printf '%s\n' '{"assessments":[{"pendingMemoryId":"p1","relation":"Contradicts","targetMemoryId":"a1","rationale":"Different fact"},{"pendingMemoryId":"out-of-scope","relation":"Distinct","targetMemoryId":null,"rationale":"Ignore"}]}'
+            printf '%s\n' '```'
+            """);
+
+        var advice = Assert.Single(await fixture.AdviseAsync());
+        Assert.Equal(new SemanticCuratorAssessment(
+            "p1", SemanticCuratorRelation.Contradicts, "a1", "Different fact", "semantic-curator:copilot:stub-model"),
+            advice);
+        Assert.Equal(new[]
+        {
+            "--available-tools=ask_user", "--no-ask-user", "--disable-builtin-mcps", "--no-custom-instructions",
+            "--no-auto-update", "--sync-session=off", "--log-level=none", "--silent", "--stream=off",
+            "--model=stub-model"
+        }, File.ReadAllLines(fixture.Arguments));
+        var prompt = File.ReadAllText(fixture.Prompt);
+        Assert.Contains("id=p1", prompt);
+        Assert.Contains("id=a1", prompt);
+        Assert.Contains(@"\u0040/path/attachment", prompt);
+        Assert.DoesNotContain('@', prompt);
+        Assert.False(Directory.Exists(File.ReadAllText(fixture.CliHome)));
+    }
+
+    [Theory]
+    [InlineData("printf 'malformed'")]
+    [InlineData("printf '%s' '{\"assessments\":[{\"pendingMemoryId\":\"p1\",\"relation\":\"Distinct\",\"rationale\":\"valid\"}]}'; exit 2")]
+    [InlineData("printf '%s' '{\"assessments\":[{\"pendingMemoryId\":\"p1\",\"relation\":\"Distinct\",\"rationale\":\"valid\"}]}'; head -c 262144 /dev/zero")]
+    [InlineData("exec sleep 60")]
+    public async Task Copilot_returns_empty_advice_when_invocation_fails(string responseCommand)
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        using var fixture = new CopilotFixture(responseCommand);
+        Assert.Empty(await fixture.AdviseAsync().WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.True(File.Exists(fixture.Prompt));
+        Assert.False(Directory.Exists(File.ReadAllText(fixture.CliHome)));
+    }
+
+    private static IConfiguration Config(bool enabled, string provider, string? allowlist, string? executable = null)
+    {
+        return new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["SemanticCurator:Enabled"] = enabled.ToString(),
+            ["SemanticCurator:Provider"] = provider,
+            ["SemanticCurator:AllowedProviders"] = allowlist,
+            ["SemanticCurator:Executable"] = executable,
+            ["SemanticCurator:Model"] = "stub-model",
+            ["SemanticCurator:TimeoutSeconds"] = "5"
+        }).Build();
+    }
+
+    private static (AgentMemoryRecord Pending, AgentMemoryRecord Active) Records()
+    {
+        var now = DateTimeOffset.UnixEpoch;
         var active = new AgentMemoryRecord
         {
             Id = "a1",
@@ -62,13 +161,50 @@ public sealed class CliSemanticCuratorAdvisorTests
         {
             Id = "p1",
             SubmissionId = "sub-p1",
-            Text = "Fact B",
+            Text = "Fact B @/path/attachment",
             Lifecycle = MemoryLifecycle.Pending,
             SubmittedAtUtc = now
         };
 
-        var result = await advisor.AdviseAsync("/synthetic/p", [pending], [active], CancellationToken.None);
-        Assert.Empty(result);
+        return (pending, active);
+    }
+
+    private sealed class CopilotFixture : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("mwb-copilot-test-");
+        private readonly ISemanticCuratorAdvisor advisor;
+
+        public CopilotFixture(string responseCommand)
+        {
+            if (!OperatingSystem.IsLinux())
+                throw new PlatformNotSupportedException();
+
+            var executable = Path.Combine(directory.FullName, "copilot stub");
+            File.WriteAllText(executable, $$"""
+                #!/bin/sh
+                set -eu
+                test "$COPILOT_HOME" = "$PWD"
+                test "$COPILOT_CACHE_HOME" = "$PWD"
+                printf '%s\n' "$@" > "{{Arguments}}"
+                printf '%s' "$COPILOT_HOME" > "{{CliHome}}"
+                cat > "{{Prompt}}"
+                {{responseCommand}}
+                """);
+            File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            advisor = CliSemanticCuratorAdvisor.FromConfiguration(Config(true, "copilot", "copilot", executable));
+        }
+
+        public string Arguments => Path.Combine(directory.FullName, "args");
+        public string CliHome => Path.Combine(directory.FullName, "cli-home");
+        public string Prompt => Path.Combine(directory.FullName, "prompt");
+
+        public Task<IReadOnlyList<SemanticCuratorAssessment>> AdviseAsync()
+        {
+            var (pending, active) = Records();
+            return advisor.AdviseAsync(active.Project, [pending], [active]);
+        }
+
+        public void Dispose() => directory.Delete(recursive: true);
     }
 
     [Fact]

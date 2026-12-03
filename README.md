@@ -26,9 +26,9 @@ The same id and payload is idempotent; changing the payload under an existing id
 is an explicit conflict. The API commits each observation and its maintenance
 job together in Marten/PostgreSQL. Its background worker runs the bounded
 Curator and then Verifier, reusing committed phase results after a restart.
-The current role logic is
-deterministic and fixture-testable: it reconciles exact duplicates, corrections,
-conversation and explicit expiry without making provider calls. Caller-reported
+The core role logic is deterministic and fixture-testable. It reconciles exact
+duplicates, corrections, conversation and explicit expiry. An optional CLI
+advisor can suggest semantic relationships within an exact scope. Caller-reported
 verification signals are retained but cannot promote or refute a claim. This is
 the policy and recovery foundation for later model-backed agent runs, not evidence
 that semantic extraction or independent live-source verification is complete.
@@ -150,6 +150,40 @@ The live installer runs one `memory-workbench-api.service` and the existing
 dedicated PostgreSQL container on port 5518. On upgrade it stops and disables
 the legacy `memory-workbench-worker.service` and preserves its files and data.
 Installation and live service changes require operator action.
+
+### Semantic curator by machine
+
+The live installer enables the semantic curator with `agy` and the allowlist
+`agy,codex` by default. Keep that allowlist on a personal workstation and set
+`MEMORY_WORKBENCH_CURATOR_PROVIDER=codex` if you use Codex there.
+
+On a work laptop approved to send memory excerpts to GitHub Copilot, select it
+explicitly and allow only that provider.
+
+```bash
+MEMORY_WORKBENCH_CURATOR_PROVIDER=copilot \
+MEMORY_WORKBENCH_CURATOR_ALLOWED_PROVIDERS=copilot \
+./scripts/install-live-workstation.sh
+```
+
+Set `MEMORY_WORKBENCH_CURATOR_ENABLED=false` for deterministic curation only.
+`MEMORY_WORKBENCH_CURATOR_EXECUTABLE` overrides the executable path (default
+`/usr/bin/<provider>`). `MEMORY_WORKBENCH_CURATOR_MODEL` selects a CLI model.
+For other launches, the corresponding environment keys are
+`SemanticCurator__Enabled`, `SemanticCurator__Provider`,
+`SemanticCurator__AllowedProviders`, `SemanticCurator__Executable` and
+`SemanticCurator__Model`. The app defaults to disabled, with `agy,codex` as its
+allowlist. An empty allowlist blocks every provider. An unknown or disallowed
+provider leaves deterministic curation in use.
+
+Copilot runs non-interactively with model tools disabled and temporary CLI state.
+Supply its authorized `COPILOT_GITHUB_TOKEN` through the service environment
+using your approved credential setup. The selected CLI receives a bounded prompt
+with excerpts from the current memory scope. The UI badge and
+`GET /api/dashboard` show configuration status. The dashboard returns a
+`sources` array and a `semanticCurator` object with `enabled`, `active`,
+`provider`, `allowedProviders` and `reason`. Active means the configuration
+permits the advisor to run. CLI failures fall back to deterministic curation.
 
 ## Validate
 

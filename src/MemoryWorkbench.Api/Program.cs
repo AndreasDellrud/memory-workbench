@@ -45,10 +45,16 @@ if (companionAccess.Restricted)
 builder.Services.AddSingleton<FixtureCandidateExtractor>();
 builder.Services.AddSingleton<MemoryMaintenancePlanner>();
 builder.Services.AddSingleton<IVerificationEvidenceReader, AuthorizedSyntheticVerificationEvidenceReader>();
-builder.Services.AddSingleton<ISemanticCuratorAdvisor>(services =>
-    CliSemanticCuratorAdvisor.FromConfiguration(
+builder.Services.AddSingleton(services =>
+{
+    var advisor = CliSemanticCuratorAdvisor.FromConfiguration(
         builder.Configuration,
-        services.GetService<ILogger<CliSemanticCuratorAdvisor>>()));
+        out var status,
+        services.GetService<ILogger<CliSemanticCuratorAdvisor>>());
+    return new SemanticCuratorSelection(advisor, status);
+});
+builder.Services.AddSingleton(services => services.GetRequiredService<SemanticCuratorSelection>().Advisor);
+builder.Services.AddSingleton(services => services.GetRequiredService<SemanticCuratorSelection>().Status);
 builder.Services.AddScoped<MemoryMaintenanceExecutor>();
 builder.Services.AddScoped<DurableJobProcessor>();
 builder.Services.AddScoped<IAcceptedWorkWorkflowGateway, PostgresAcceptedWorkGateway>();
@@ -87,8 +93,13 @@ app.MapMcp("/mcp");
 app.MapMemoryInspection();
 app.MapMemoryScopeManagement();
 
-app.MapGet("/api/dashboard", async (WorkbenchRepository repository, CancellationToken cancellationToken) =>
-    Results.Ok((await repository.GetIngestionsAsync(cancellationToken)).Select(DescribeIngestion)));
+app.MapGet("/api/dashboard", async (
+    WorkbenchRepository repository, SemanticCuratorStatus curator, CancellationToken cancellationToken) =>
+    Results.Ok(new
+    {
+        sources = (await repository.GetIngestionsAsync(cancellationToken)).Select(DescribeIngestion),
+        semanticCurator = curator
+    }));
 
 app.MapPost("/internal/recovery/accepted-work", async (
     AcceptedWorkRecoveryCommand command, HttpContext context, AcceptedWorkRecovery recovery, CancellationToken cancellationToken) =>

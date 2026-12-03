@@ -58,9 +58,11 @@ cat >"$state_dir/config.env" <<EOF
 ConnectionStrings__workbench=Host=127.0.0.1;Port=${pg_port};Database=workbench;Username=postgres;Password=${pg_password}
 Metrics__Enabled=true
 Metrics__Endpoint=http://127.0.0.1:4318/v1/metrics
-SemanticCurator__Enabled=true
-SemanticCurator__Provider=agy
-SemanticCurator__Executable=/usr/bin/agy
+SemanticCurator__Enabled=${MEMORY_WORKBENCH_CURATOR_ENABLED:-true}
+SemanticCurator__Provider=${MEMORY_WORKBENCH_CURATOR_PROVIDER-agy}
+SemanticCurator__AllowedProviders=${MEMORY_WORKBENCH_CURATOR_ALLOWED_PROVIDERS-agy,codex}
+SemanticCurator__Executable=${MEMORY_WORKBENCH_CURATOR_EXECUTABLE:-}
+SemanticCurator__Model=${MEMORY_WORKBENCH_CURATOR_MODEL:-}
 SemanticCurator__TimeoutSeconds=30
 ASPNETCORE_ENVIRONMENT=Production
 DOTNET_ENVIRONMENT=Production

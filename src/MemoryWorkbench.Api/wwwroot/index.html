@@ -850,6 +850,7 @@
       </div>
 
       <div class="topbar-right">
+        <span id="curator-badge" class="health-pill" role="status">Checking curator…</span>
         <span id="health-badge" class="health-pill" role="status">
           <span class="dot dot-active" aria-hidden="true"></span>
           <span id="health-text">Checking worker…</span>
@@ -2063,9 +2064,15 @@
         const ctrl = new AbortController();
         sourcesCtrl = ctrl;
         try {
-          const rows = await request('/api/dashboard', { signal: ctrl.signal });
+          const { sources: rows, semanticCurator: curator } = await request('/api/dashboard', { signal: ctrl.signal });
           if (ctrl.signal.aborted) return;
           state.sources = rows;
+          const badge = $('#curator-badge');
+          badge.textContent = curator.active ? `Curator: ${curator.provider}`
+            : curator.enabled ? 'Curator inactive' : 'Curator off';
+          badge.className = curator.enabled && !curator.active ? 'health-pill degraded' : 'health-pill';
+          badge.title = [curator.reason, `Allowed providers: ${curator.allowedProviders.join(', ') || 'none'}`]
+            .filter(Boolean).join(' ');
 
           const reviewed = rows.filter(r => r.status === 'Reviewed').length;
           const attention = rows.filter(r => r.status !== 'Reviewed').length;
@@ -2080,6 +2087,11 @@
           renderImportHistory();
         } catch (err) {
           if (ctrl.signal.aborted) return;
+          state.sourcesLoaded = false;
+          const badge = $('#curator-badge');
+          badge.textContent = 'Curator status unavailable';
+          badge.className = 'health-pill degraded';
+          badge.removeAttribute('title');
           const list = $('#sources-list');
           list.replaceChildren(el('div', 'alert-banner alert-error', `Could not load sources: ${err.message}`));
         }
@@ -2439,11 +2451,11 @@
 
       $('#refresh-all').onclick = () => {
         loadHealth();
+        loadSources();
         if (state.view === 'memory-view') {
           loadOverview();
           loadMemories(state.offset);
         } else {
-          loadSources();
           if (state.selectedArchiveId) showSourceDetail(state.selectedArchiveId);
         }
       };
@@ -2567,6 +2579,7 @@
 
       // Initial boot
       loadHealth();
+      loadSources();
       loadOverview();
       loadMemories(0);
     })();

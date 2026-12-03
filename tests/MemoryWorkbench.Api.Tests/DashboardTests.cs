@@ -1,0 +1,48 @@
+using System.Text.Json;
+using Microsoft.AspNetCore.Hosting;
+using Xunit;
+
+namespace MemoryWorkbench.Api.Tests;
+
+public sealed partial class CompanionAccessTests
+{
+    [PostgreSqlFact]
+    public async Task Dashboard_reports_curator_selection_and_hides_raw_configuration()
+    {
+        await using var standalone = new StandaloneApp();
+        foreach (var (enabled, provider, allowlist, active, expectedProvider, reason) in new[]
+        {
+            (true, "copilot", "copilot", true, "copilot", null),
+            (true, "copilot", "agy,codex", false, "copilot", "outside"),
+            (true, "private-provider-value", "agy,private-provider-value", false, null, "Unknown"),
+            (false, "agy", "agy,codex", false, "agy", "Disabled")
+        })
+        {
+            await using var app = standalone.WithWebHostBuilder(webHost => webHost
+                .UseSetting("SemanticCurator:Enabled", enabled.ToString())
+                .UseSetting("SemanticCurator:Provider", provider)
+                .UseSetting("SemanticCurator:AllowedProviders", allowlist)
+                .UseSetting("SemanticCurator:Executable", "/private/executable")
+                .UseSetting("SemanticCurator:Model", "private-model-value")
+                .UseSetting("COPILOT_GITHUB_TOKEN", "private-token-value"));
+            using var client = app.CreateClient();
+            using var response = await client.GetAsync("/api/dashboard");
+            response.EnsureSuccessStatusCode();
+            var body = await response.Content.ReadAsStringAsync();
+            using var json = JsonDocument.Parse(body);
+            Assert.Equal(JsonValueKind.Array, json.RootElement.GetProperty("sources").ValueKind);
+            var status = json.RootElement.GetProperty("semanticCurator");
+            Assert.Equal(5, status.EnumerateObject().Count());
+            Assert.Equal(enabled, status.GetProperty("enabled").GetBoolean());
+            Assert.Equal(active, status.GetProperty("active").GetBoolean());
+            Assert.Equal(expectedProvider, status.GetProperty("provider").GetString());
+            Assert.Equal(allowlist.Split(',').Where(value => value != "private-provider-value"),
+                status.GetProperty("allowedProviders").EnumerateArray().Select(value => value.GetString()));
+            if (reason is null)
+                Assert.Null(status.GetProperty("reason").GetString());
+            else
+                Assert.Contains(reason, status.GetProperty("reason").GetString());
+            Assert.DoesNotContain("private", body);
+        }
+    }
+}

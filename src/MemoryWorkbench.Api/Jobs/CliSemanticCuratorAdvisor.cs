@@ -7,17 +7,43 @@ namespace MemoryWorkbench.Api.Jobs;
 
 public sealed record SemanticCuratorOptions
 {
+    public const string DefaultAllowedProviders = "agy,codex";
+
     public bool Enabled { get; init; }
     public string Provider { get; init; } = "agy";
-    public string Executable { get; init; } = "/usr/bin/agy";
+    public string AllowedProviders { get; init; } = DefaultAllowedProviders;
+    public string? Executable { get; init; }
     public string? Model { get; init; }
     public string? Effort { get; init; } = "low";
     public int TimeoutSeconds { get; init; } = 30;
     public int MaxActiveContext { get; init; } = SemanticCuratorProtocol.MaximumActiveContext;
+
+    internal SemanticCuratorStatus GetStatus()
+    {
+        var provider = Provider.Trim().ToLowerInvariant();
+        var allowed = AllowedProviders.ToLowerInvariant()
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(IsKnownProvider)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var known = IsKnownProvider(provider);
+        var reason = !Enabled ? "Disabled by configuration."
+            : !known ? "Unknown semantic curator provider."
+            : !allowed.Contains(provider, StringComparer.Ordinal) ? "Provider is outside this machine's allowlist."
+            : null;
+        return new(Enabled, reason is null, known ? provider : null, allowed, reason);
+    }
+
+    private static bool IsKnownProvider(string provider) => provider is "agy" or "codex" or "copilot";
 }
 
+public sealed record SemanticCuratorStatus(
+    bool Enabled, bool Active, string? Provider, IReadOnlyList<string> AllowedProviders, string? Reason);
+
+internal sealed record SemanticCuratorSelection(ISemanticCuratorAdvisor Advisor, SemanticCuratorStatus Status);
+
 /// <summary>
-/// Opt-in CLI-backed semantic curator advisor (<c>agy</c> or <c>codex</c>).
+/// Opt-in CLI-backed semantic curator advisor.
 /// Always runs read-only, bounded by prompt size and timeout, and fails open to empty advice
 /// so deterministic curation is never blocked by model unavailability.
 /// </summary>
@@ -26,44 +52,41 @@ public sealed class CliSemanticCuratorAdvisor(
     ILogger<CliSemanticCuratorAdvisor>? logger = null) : ISemanticCuratorAdvisor
 {
     private const int MaximumOutputCharacters = 262_144;
+    private readonly SemanticCuratorStatus selection = options.GetStatus();
 
     public static ISemanticCuratorAdvisor FromConfiguration(
         IConfiguration configuration,
+        ILogger<CliSemanticCuratorAdvisor>? logger = null) =>
+        FromConfiguration(configuration, out _, logger);
+
+    public static ISemanticCuratorAdvisor FromConfiguration(
+        IConfiguration configuration,
+        out SemanticCuratorStatus status,
         ILogger<CliSemanticCuratorAdvisor>? logger = null)
     {
         var section = configuration.GetSection("SemanticCurator");
-        var enabled = section.GetValue<bool>("Enabled");
-        if (!enabled)
+        var options = new SemanticCuratorOptions
+        {
+            Enabled = section.GetValue<bool>("Enabled"),
+            Provider = section["Provider"] ?? "agy",
+            AllowedProviders = section["AllowedProviders"] ?? SemanticCuratorOptions.DefaultAllowedProviders
+        };
+        status = options.GetStatus();
+        if (!status.Active)
+        {
+            if (status.Enabled)
+                logger?.LogWarning("Semantic curator inactive: {Reason}", status.Reason);
             return NoOpSemanticCuratorAdvisor.Instance;
+        }
 
-        var provider = (section["Provider"] ?? "agy").Trim().ToLowerInvariant();
-        if (provider is not ("agy" or "codex"))
-            provider = "agy";
-
-        var defaultExecutable = provider == "codex" ? "/usr/bin/codex" : "/usr/bin/agy";
-        var executable = string.IsNullOrWhiteSpace(section["Executable"])
-            ? defaultExecutable
-            : section["Executable"]!.Trim();
-        var model = string.IsNullOrWhiteSpace(section["Model"]) ? null : section["Model"]!.Trim();
-        var effort = string.IsNullOrWhiteSpace(section["Effort"]) ? "low" : section["Effort"]!.Trim();
-        var timeoutSeconds = Math.Clamp(section.GetValue<int?>("TimeoutSeconds") ?? 30, 5, 180);
-        var maxActiveContext = Math.Clamp(
-            section.GetValue<int?>("MaxActiveContext") ?? SemanticCuratorProtocol.MaximumActiveContext,
-            1,
-            SemanticCuratorProtocol.MaximumActiveContext);
-
-        return new CliSemanticCuratorAdvisor(
-            new SemanticCuratorOptions
-            {
-                Enabled = true,
-                Provider = provider,
-                Executable = executable,
-                Model = model,
-                Effort = effort,
-                TimeoutSeconds = timeoutSeconds,
-                MaxActiveContext = maxActiveContext
-            },
-            logger);
+        return new CliSemanticCuratorAdvisor(options with
+        {
+            Executable = section["Executable"]?.Trim(),
+            Model = section["Model"]?.Trim(),
+            Effort = string.IsNullOrWhiteSpace(section["Effort"]) ? "low" : section["Effort"]!.Trim(),
+            TimeoutSeconds = section.GetValue<int?>("TimeoutSeconds") ?? 30,
+            MaxActiveContext = section.GetValue<int?>("MaxActiveContext") ?? SemanticCuratorProtocol.MaximumActiveContext
+        }, logger);
     }
 
     public async Task<IReadOnlyList<SemanticCuratorAssessment>> AdviseAsync(
@@ -72,15 +95,18 @@ public sealed class CliSemanticCuratorAdvisor(
         IReadOnlyList<AgentMemoryRecord> activeRecords,
         CancellationToken cancellationToken = default)
     {
-        if (!options.Enabled || pendingRecords.Count == 0 || activeRecords.Count == 0)
+        if (!selection.Active || pendingRecords.Count == 0 || activeRecords.Count == 0)
             return [];
 
-        if (string.IsNullOrWhiteSpace(options.Executable) || !File.Exists(options.Executable))
+        var provider = selection.Provider!;
+        var executable = string.IsNullOrWhiteSpace(options.Executable)
+            ? $"/usr/bin/{provider}"
+            : options.Executable;
+        if (!File.Exists(executable))
         {
             logger?.LogWarning(
-                "Semantic curator skipped for scope '{Scope}': executable '{Executable}' does not exist.",
-                scopeKey,
-                options.Executable);
+                "Semantic curator advisor '{Provider}' skipped because its executable does not exist.",
+                provider);
             return [];
         }
 
@@ -103,12 +129,21 @@ public sealed class CliSemanticCuratorAdvisor(
             return [];
 
         var prompt = SemanticCuratorProtocol.BuildPrompt(scopeKey, pendingBatch, activeBatch);
-        var provider = options.Provider.Trim().ToLowerInvariant();
         var timeoutSeconds = Math.Clamp(options.TimeoutSeconds, 5, 180);
 
         try
         {
-            var rawOutput = await RunProviderAsync(provider, prompt, timeoutSeconds, cancellationToken);
+            var startInfo = new ProcessStartInfo(Path.GetFullPath(executable))
+            {
+                WorkingDirectory = Path.GetTempPath(),
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            var rawOutput = provider == "copilot"
+                ? await RunCopilotAsync(startInfo, prompt, timeoutSeconds, cancellationToken)
+                : await RunProviderAsync(startInfo, provider, prompt, timeoutSeconds, cancellationToken);
             var payload = provider == "agy" ? ExtractAgyResponse(rawOutput) : rawOutput;
             var allowedPendingIds = pendingBatch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
             var allowedTargetIds = activeBatch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
@@ -129,10 +164,9 @@ public sealed class CliSemanticCuratorAdvisor(
         catch (Exception exception)
         {
             logger?.LogWarning(
-                exception,
-                "Semantic curator advisor '{Provider}' failed for scope '{Scope}'; falling back to deterministic curation.",
+                "Semantic curator advisor '{Provider}' failed ({Failure}); falling back to deterministic curation.",
                 provider,
-                scopeKey);
+                exception.GetType().Name);
             return [];
         }
     }
@@ -181,21 +215,71 @@ public sealed class CliSemanticCuratorAdvisor(
         }
     }
 
+    private async Task<string> RunCopilotAsync(
+        ProcessStartInfo startInfo,
+        string prompt,
+        int timeoutSeconds,
+        CancellationToken cancellationToken)
+    {
+        var directory = Directory.CreateTempSubdirectory("mwb-copilot-");
+        try
+        {
+            startInfo.WorkingDirectory = directory.FullName;
+            // Preserve service authentication while excluding inherited CLI settings and extensions.
+            foreach (var name in startInfo.Environment.Keys.ToArray())
+            {
+                if (name is "COPILOT_GITHUB_TOKEN" or "COPILOT_GH_HOST")
+                    continue;
+                if (name.StartsWith("COPILOT_", StringComparison.OrdinalIgnoreCase)
+                    || name.StartsWith("GITHUB_COPILOT_", StringComparison.OrdinalIgnoreCase))
+                    startInfo.Environment.Remove(name);
+            }
+            startInfo.Environment["COPILOT_HOME"] = directory.FullName;
+            startInfo.Environment["COPILOT_CACHE_HOME"] = directory.FullName;
+            startInfo.Environment["COPILOT_DISABLE_LOGIN_SHELL_ENV"] = "1";
+
+            // Restrict the tool list to the one tool this invocation explicitly disables.
+            foreach (var argument in new[]
+            {
+                "--available-tools=ask_user", "--no-ask-user", "--disable-builtin-mcps",
+                "--no-custom-instructions", "--no-auto-update", "--sync-session=off",
+                "--log-level=none", "--silent", "--stream=off"
+            })
+                startInfo.ArgumentList.Add(argument);
+
+            if (!string.IsNullOrWhiteSpace(options.Model))
+                startInfo.ArgumentList.Add($"--model={options.Model}");
+
+            // Copilot recognizes @path as an attachment. Pass text over stdin and escape @ in the data.
+            const string escapedAtSign = "\\u0040";
+            var stdinPayload = $"Interpret {escapedAtSign} in the following text as an at sign.\n"
+                + prompt.Replace("@", escapedAtSign, StringComparison.Ordinal);
+            return await RunProcessAsync(startInfo, stdinPayload, timeoutSeconds, cancellationToken);
+        }
+        finally
+        {
+            try
+            {
+                directory.Delete(recursive: true);
+            }
+            catch (IOException)
+            {
+                logger?.LogWarning("Could not remove temporary Copilot curator state.");
+            }
+            catch (UnauthorizedAccessException)
+            {
+                logger?.LogWarning("Could not remove temporary Copilot curator state.");
+            }
+        }
+    }
+
     private async Task<string> RunProviderAsync(
+        ProcessStartInfo startInfo,
         string provider,
         string prompt,
         int timeoutSeconds,
         CancellationToken cancellationToken)
     {
-        var startInfo = new ProcessStartInfo(options.Executable)
-        {
-            WorkingDirectory = Path.GetTempPath(),
-            UseShellExecute = false,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true
-        };
-
         string? stdinPayload = null;
         if (provider == "codex")
         {
@@ -236,36 +320,48 @@ public sealed class CliSemanticCuratorAdvisor(
             startInfo.ArgumentList.Add($"-p={prompt}");
         }
 
+        return await RunProcessAsync(startInfo, stdinPayload, timeoutSeconds, cancellationToken);
+    }
+
+    private static async Task<string> RunProcessAsync(
+        ProcessStartInfo startInfo, string? stdinPayload, int timeoutSeconds, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         using var process = Process.Start(startInfo)
-            ?? throw new InvalidOperationException($"Could not start semantic curator executable '{options.Executable}'.");
+            ?? throw new InvalidOperationException("Could not start semantic curator executable.");
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         try
         {
-            if (stdinPayload is not null)
-                await process.StandardInput.WriteAsync(stdinPayload.AsMemory(), timeoutCts.Token);
-            process.StandardInput.Close();
-
             var stdoutTask = ReadBoundedAsync(process.StandardOutput, MaximumOutputCharacters, timeoutCts.Token);
-            var stderrTask = ReadBoundedAsync(process.StandardError, 16_384, timeoutCts.Token);
-            await process.WaitForExitAsync(timeoutCts.Token);
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
+            await Task.WhenAll(
+                stdoutTask,
+                process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeoutCts.Token),
+                WritePromptAsync(process.StandardInput, stdinPayload, timeoutCts.Token),
+                process.WaitForExitAsync(timeoutCts.Token));
 
             if (process.ExitCode != 0)
-            {
                 throw new InvalidOperationException(
-                    $"Semantic curator provider '{provider}' exited with code {process.ExitCode}: {stderr.Trim()}");
-            }
+                    $"Semantic curator exited with code {process.ExitCode}.");
 
-            return stdout;
+            return await stdoutTask;
         }
         catch
         {
             TryKill(process);
             throw;
         }
+    }
+
+    private static async Task WritePromptAsync(StreamWriter input, string? prompt, CancellationToken cancellationToken)
+    {
+        if (prompt is not null)
+        {
+            await input.WriteAsync(prompt.AsMemory(), cancellationToken);
+            await input.FlushAsync(cancellationToken);
+        }
+        input.Close();
     }
 
     private static async Task<string> ReadBoundedAsync(
@@ -275,6 +371,7 @@ public sealed class CliSemanticCuratorAdvisor(
     {
         var sb = new StringBuilder();
         var buffer = new char[4096];
+        var exceededLimit = false;
         while (true)
         {
             var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
@@ -282,11 +379,13 @@ public sealed class CliSemanticCuratorAdvisor(
                 break;
 
             var remaining = maxCharacters - sb.Length;
+            if (read > remaining)
+                exceededLimit = true;
             if (remaining > 0)
                 sb.Append(buffer, 0, Math.Min(read, remaining));
         }
 
-        return sb.ToString();
+        return exceededLimit ? string.Empty : sb.ToString();
     }
 
     private static void TryKill(Process process)
