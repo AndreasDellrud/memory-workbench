@@ -1,0 +1,80 @@
+using System.Net;
+using MemoryWorkbench.Core;
+using MemoryWorkbench.Persistence;
+using Microsoft.AspNetCore.Antiforgery;
+
+namespace MemoryWorkbench.Api;
+
+internal static class MemoryScopeManagementEndpoints
+{
+    public static void MapMemoryScopeManagement(this WebApplication app)
+    {
+        var group = app.MapGroup("/api/memory/{memoryId}").AddEndpointFilter(ValidateLocalOperatorAsync);
+        group.MapPost("/move", (string memoryId, MoveRequest request, AgentMemoryRepository repository,
+            CancellationToken cancellationToken) => ApplyAsync(
+                memoryId, () => MemoryScopeChange.Move(request.SourceScope, MemoryScope.ParseOptionalKind(request.SourceScopeKind),
+                    request.TargetScope, MemoryScope.ParseOptionalKind(request.TargetScopeKind), request.Reason), repository, cancellationToken));
+        group.MapPost("/retire", (string memoryId, RetireRequest request, AgentMemoryRepository repository,
+            CancellationToken cancellationToken) => ApplyAsync(
+                memoryId, () => MemoryScopeChange.Retire(request.SourceScope,
+                    MemoryScope.ParseOptionalKind(request.SourceScopeKind), request.Reason),
+                repository, cancellationToken));
+    }
+
+    private static async ValueTask<object?> ValidateLocalOperatorAsync(
+        EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
+    {
+        var context = invocation.HttpContext;
+        context.Response.Headers.CacheControl = "no-store";
+        var host = context.Request.Host.Host.Trim('[', ']');
+        var localHost = host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || IPAddress.TryParse(host, out var hostAddress) && IsLoopback(hostAddress);
+        if (context.RequestServices.GetRequiredService<CompanionAccess>().Restricted
+            || !localHost || !IsLoopback(context.Connection.RemoteIpAddress))
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+        // The existing UI token route issues a cookie and request token. JSON endpoints
+        // validate explicitly because token validation is automatic only for form-bound endpoints.
+        var antiforgery = context.RequestServices.GetRequiredService<IAntiforgery>();
+        if (!await antiforgery.IsRequestValidAsync(context))
+            return Results.BadRequest(new { error = "A valid antiforgery token is required." });
+
+        return await next(invocation);
+    }
+
+    private static bool IsLoopback(IPAddress? address) => address is not null
+        && IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
+
+    private static async Task<IResult> ApplyAsync(
+        string memoryId, Func<MemoryScopeChange> parse, AgentMemoryRepository repository,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var audit = await repository.ChangeScopeAsync(memoryId, parse(), DateTimeOffset.UtcNow, cancellationToken);
+            return Results.Ok(audit);
+        }
+        catch (ArgumentException exception)
+        {
+            return Results.BadRequest(new { error = exception.Message });
+        }
+        catch (MemoryNotFoundException exception)
+        {
+            return Results.NotFound(new { error = exception.Message });
+        }
+        catch (MemoryScopeConflictException exception)
+        {
+            return Results.Conflict(new { error = exception.Message });
+        }
+        catch (MemoryScopeChangeConflictException exception)
+        {
+            return Results.Conflict(new { error = exception.Message });
+        }
+    }
+
+    private sealed record MoveRequest(
+        string? SourceScope, string? SourceScopeKind,
+        string? TargetScope, string? TargetScopeKind, string? Reason);
+
+    private sealed record RetireRequest(string? SourceScope, string? SourceScopeKind, string? Reason);
+}

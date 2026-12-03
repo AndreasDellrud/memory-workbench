@@ -76,7 +76,7 @@ public sealed class ProjectContextComposer
             .Where(memory => IsAgentMemoryClaim(memory.Kind))
             .ToArray();
         var staleMemories = scopedMemories
-            .Where(memory => memory.Lifecycle != MemoryLifecycle.Superseded)
+            .Where(memory => memory.Lifecycle is not (MemoryLifecycle.Superseded or MemoryLifecycle.Excluded))
             .Where(memory => memory.Lifecycle == MemoryLifecycle.Stale || IsExpired(memory, now))
             .Where(memory => IsAgentMemoryClaim(memory.Kind))
             .ToArray();

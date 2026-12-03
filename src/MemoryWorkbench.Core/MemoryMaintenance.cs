@@ -187,6 +187,15 @@ public sealed class MemoryMaintenancePlanner
             }, "Agent maintenance cannot supersede an owner correction.");
         }
 
+        if (target.Kind == AgentMemoryKind.Observation && target.Lifecycle == MemoryLifecycle.Excluded)
+        {
+            return (correction with
+            {
+                Lifecycle = MemoryLifecycle.Disputed,
+                LastCuratorRunId = command.RunId
+            }, "The correction target was excluded; agent maintenance cannot replace it.");
+        }
+
         if (target.Lifecycle == MemoryLifecycle.Superseded)
         {
             return (correction with

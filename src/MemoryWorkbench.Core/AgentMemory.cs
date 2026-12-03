@@ -114,6 +114,8 @@ public sealed record MemoryHistoryEntry
     public required DateTimeOffset AtUtc { get; init; }
     public required MemoryLifecycle Lifecycle { get; init; }
     public required MemoryVerification Verification { get; init; }
+    public string? LinkedMemoryId { get; init; }
+    public string? LinkedScope { get; init; }
 }
 
 public static class AgentMemoryFactory

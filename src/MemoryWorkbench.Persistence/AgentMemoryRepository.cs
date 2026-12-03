@@ -224,6 +224,67 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         throw new InvalidOperationException("The bounded maintenance retry loop ended unexpectedly.", lastConflict);
     }
 
+    public async Task<MemoryHistoryEntry> ChangeScopeAsync(
+        string memoryId, MemoryScopeChange change, DateTimeOffset atUtc, CancellationToken cancellationToken)
+    {
+        await using var session = store.LightweightSession();
+        await AcceptedWorkRepository.BeginCaptureAsync(session, cancellationToken);
+        var source = await session.LoadAsync<AgentMemoryRecord>(memoryId, cancellationToken)
+            ?? throw new MemoryNotFoundException(memoryId);
+        if (source.Project != change.SourceScope.Key)
+            throw new MemoryScopeConflictException(memoryId, change.SourceScope.Key);
+
+        var auditId = $"{source.Id}:operator-scope-change";
+        var existing = await session.LoadAsync<MemoryHistoryEntry>(auditId, cancellationToken);
+        if (existing is not null)
+        {
+            if (existing.Transition == change.Transition && existing.Reason == change.Reason
+                && existing.LinkedScope == change.TargetScope?.Key)
+                return existing;
+            throw new MemoryScopeChangeConflictException("This observation already has a different move or retirement recorded.");
+        }
+
+        if (!change.CanApply(source, atUtc))
+            throw new MemoryScopeChangeConflictException("Only active, unexpired observations can be moved. Retirement requires an observation that has not already been superseded or excluded.");
+
+        const string actor = "local-operator";
+        AgentMemoryRecord? target = null;
+        if (change.TargetScope is { } scope)
+        {
+            var candidates = await session.Query<AgentMemoryRecord>()
+                .Where(record => record.Project == scope.Key && record.SubmissionId == source.SubmissionId)
+                .OrderBy(record => record.Id)
+                .ToListAsync(cancellationToken);
+            target = candidates.FirstOrDefault(candidate => change.IsExactTarget(source, candidate, atUtc));
+            if (target is null)
+            {
+                target = change.CreateTarget(source, $"memory-move-{Guid.NewGuid():N}");
+                session.Insert(target);
+            }
+
+            session.Insert(History($"{target.Id}:moved-from:{source.Id}", target, null,
+                actor, "MovedFromScope", change.Reason, atUtc) with
+            {
+                LinkedMemoryId = source.Id,
+                LinkedScope = source.Project
+            });
+        }
+
+        var updated = source with
+        {
+            Lifecycle = target is null ? MemoryLifecycle.Excluded : MemoryLifecycle.Superseded
+        };
+        var audit = History(auditId, updated, null, actor, change.Transition, change.Reason, atUtc) with
+        {
+            LinkedMemoryId = target?.Id,
+            LinkedScope = target?.Project
+        };
+        session.Update(updated);
+        session.Insert(audit);
+        await session.SaveChangesAsync(cancellationToken);
+        return audit;
+    }
+
     public async Task<AgentMemoryRecord> ApplyOwnerCorrectionAsync(
         OwnerMemoryCorrection correction,
         DateTimeOffset correctedAtUtc,
@@ -231,6 +292,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
     {
         var ownerCorrection = AgentMemoryFactory.CreateOwnerCorrection(correction, correctedAtUtc);
         await using var session = store.LightweightSession();
+        await AcceptedWorkRepository.BeginCaptureAsync(session, cancellationToken);
         var existing = await session.LoadAsync<AgentMemoryRecord>(ownerCorrection.Id, cancellationToken);
         if (existing is not null)
         {
@@ -249,7 +311,8 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             throw new MemoryScopeConflictException(correction.TargetMemoryId, ownerCorrection.Project);
         }
 
-        if (target.Lifecycle == MemoryLifecycle.Superseded || target.SupersededByMemoryId is not null)
+        if (target.Lifecycle == MemoryLifecycle.Superseded || target.SupersededByMemoryId is not null
+            || target.Kind == AgentMemoryKind.Observation && target.Lifecycle == MemoryLifecycle.Excluded)
         {
             throw new StaleMemoryCorrectionException(target.Id, target.SupersededByMemoryId);
         }
@@ -341,8 +404,12 @@ public sealed class MemorySubmissionConflictException(string submissionId)
 public sealed class MemoryNotFoundException(string memoryId)
     : Exception($"Memory '{memoryId}' does not exist.");
 
-public sealed class MemoryScopeConflictException(string memoryId, string project)
-    : Exception($"Memory '{memoryId}' does not belong to exact project scope '{project}'.");
+public sealed class MemoryScopeConflictException(string memoryId, string scope)
+    : Exception($"Memory '{memoryId}' does not belong to exact scope '{scope}'.");
 
 public sealed class StaleMemoryCorrectionException(string memoryId, string? successorMemoryId)
-    : Exception($"Memory '{memoryId}' was already superseded by '{successorMemoryId ?? "another memory"}'. Refresh before correcting current memory.");
+    : Exception(successorMemoryId is null
+        ? $"Memory '{memoryId}' is already non-current. Refresh before correcting current memory."
+        : $"Memory '{memoryId}' was already superseded by '{successorMemoryId}'. Refresh before correcting current memory.");
+
+public sealed class MemoryScopeChangeConflictException(string message) : Exception(message);
