@@ -64,7 +64,7 @@ ASPNETCORE_ENVIRONMENT=Production
 DOTNET_ENVIRONMENT=Production
 DOTNET_ROOT=${dotnet_root}
 DOTNET_CLI_TELEMETRY_OPTOUT=1
-AllowedHosts=localhost;127.0.0.1;[::1]
+AllowedHosts=localhost;memory.localhost;127.0.0.1;[::1]
 EOF
 chmod 0600 "$state_dir/config.env"
 
