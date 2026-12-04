@@ -110,6 +110,7 @@ acceptance; protected deployment remains unproven.
 
 For a Docker-only setup with the UI and MCP endpoint, see the
 [Docker quickstart](docs/docker-quickstart.md).
+For the portable skill and setup, see [agent instructions](docs/agent-instructions.md).
 
 Requirements: Docker, OpenSSL, and a .NET 11 SDK satisfying `global.json`
 (11.0.100 with same-feature-band patch roll-forward). The repository script uses

@@ -64,6 +64,8 @@ calls without credentials.
   }
   ```
 
+See [agent instructions](agent-instructions.md) for skill setup and MCP arguments.
+
 ## Verify reads in the UI
 
 1. Ask the client to call `get_project_context` with `project` set to an exact
