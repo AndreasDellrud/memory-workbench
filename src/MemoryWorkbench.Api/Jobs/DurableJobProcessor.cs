@@ -17,6 +17,9 @@ public sealed class DurableJobProcessor(
         DurableJobKind.Maintenance => RunMaintenanceAsync(job.TargetId, cancellationToken),
         DurableJobKind.TagBackfill => maintenance.RunAsync(job.Id, job.TargetId, MaintenanceRole.TagBackfill,
             job.MaxItems ?? throw new InvalidOperationException("The tag backfill budget is missing."), null, cancellationToken),
+        DurableJobKind.VerifyScope => maintenance.RunAsync(job.Id, job.TargetId, MaintenanceRole.Verifier,
+            job.MaxItems ?? throw new InvalidOperationException("The scope verification budget is missing."),
+            null, cancellationToken, verifyScope: true),
         DurableJobKind.Review => ApplyReviewAsync(job.TargetId, cancellationToken),
         _ => throw new InvalidOperationException("The job kind is unsupported.")
     };

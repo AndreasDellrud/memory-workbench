@@ -16,6 +16,13 @@ Review reuses an applied decision and its history. Failed execution attempts
 remain in the queue with a delay of up to five minutes between retries. Inspect
 the API log for failed attempts and `/health` for worker queue availability.
 
+An operator-requested repository verification stores its exact project and item
+budget in a standalone `VerifyScope` job. Its job ID is the run ID returned by
+`POST /api/memory/verify`. After a restart, the worker can resume that job or
+reuse its committed maintenance run. Assessments, transitions, and completion
+commit together. An unavailable advisor or unmapped project can complete with
+zero changes. To check again, queue another run through **Verify scope**.
+
 The first poll after startup checks PostgreSQL for older archived or processing
 sources and pending review or supported maintenance receipts. It queues missing
 jobs for that work. Sources with candidates awaiting human review remain ready

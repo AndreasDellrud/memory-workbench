@@ -229,7 +229,12 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                     .ThenBy(assessment => assessment.Id)
                     .ToListAsync(cancellationToken)
                 : [];
-            var plan = planner.Plan(command, records, examinations, existingAssessments, semanticAssessments, tagProposals);
+            var plan = planner.Plan(command with { AppliedAtUtc = DateTimeOffset.UtcNow },
+                records, examinations, existingAssessments, semanticAssessments, tagProposals);
+            var directVerifiers = command.VerifyScope
+                ? plan.Assessments.ToDictionary(assessment => assessment.TargetMemoryId,
+                    assessment => assessment.VerifierIdentity, StringComparer.Ordinal)
+                : null;
             var completedRun = plan.Run with { CompletedAtUtc = DateTimeOffset.UtcNow };
 
             for (var index = 0; index < plan.Transitions.Count; index++)
@@ -240,7 +245,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                     $"{command.RunId}:{index:D4}:{transition.After.Id}",
                     transition.After,
                     command.RunId,
-                    transition.TagAdvisorIdentity ?? command.Role.ToString(),
+                    transition.TagAdvisorIdentity ?? directVerifiers?.GetValueOrDefault(transition.After.Id) ?? command.Role.ToString(),
                     command.Role.ToString(),
                     transition.Reason,
                     completedRun.CompletedAtUtc) with
@@ -255,7 +260,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             }
 
             session.Store(completedRun);
-            if (command.Role is MaintenanceRole.Curator or MaintenanceRole.Verifier)
+            if (!command.VerifyScope && command.Role is (MaintenanceRole.Curator or MaintenanceRole.Verifier))
                 await AcceptedWorkRepository.CompleteMaintenancePhaseAsync(session, completedRun, cancellationToken);
             try
             {

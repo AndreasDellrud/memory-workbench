@@ -27,6 +27,9 @@ public sealed record TrustedVerificationExamination
 
 public sealed record MemoryVerificationAssessment
 {
+    public MemoryEvidence? OriginalRepositoryCitation { get; init; }
+    public bool RepositoryIntroducedDispute { get; init; }
+    public string? CuratorRunAtRepositoryDispute { get; init; }
     public required string Id { get; init; }
     public required string RunId { get; init; }
     public required string Project { get; init; }

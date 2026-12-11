@@ -112,6 +112,51 @@ actions, it requires loopback access and the antiforgery cookie and request toke
 A `202 Accepted` response contains the queued `runId`. Find its result in
 `GET /api/memory-maintenance/runs?scope=personal`.
 
+Select **Verify scope** in scope maintenance to queue a repository check for up to
+1–1,000 active or disputed project memories. The loopback operator endpoint
+`POST /api/memory/verify` accepts `{ "scope": "Example", "maxItems": 100 }`
+with the same antiforgery cookie and request token as tag backfill. The response
+is HTTP 202 with a `runId`. Inspect the completed run at
+`GET /api/memory-maintenance/runs?scope=Example` and the affected records’ history.
+Ordinary submissions do not queue repository checks.
+
+Map each exact, case-sensitive project scope to an absolute local checkout in
+the service configuration, for example:
+
+```json
+{
+  "Verifier": {
+    "ScopeRepositories": { "Example": "/srv/checkouts/example" },
+    "Enabled": false,
+    "Provider": "codex",
+    "AllowedProviders": "agy,codex"
+  }
+}
+```
+
+The equivalent environment setting for the example mapping is
+`Verifier__ScopeRepositories__Example=/srv/checkouts/example`. Tier 1 reads
+committed Git objects at the HEAD captured for the run. Use a standard checkout
+with its own unlinked `.git` directory and local object store. Cite a file using
+evidence type `git`, `repository`, or `file`, a repository-relative locator such as
+`src/Parser.cs#L12-L20`, and the cited commit SHA as the source ID when known.
+An absent path at HEAD can mark a record Stale. An unreachable commit leaves
+the claim unresolved. Source IDs that are not hexadecimal commit IDs are treated
+as file-only citations. An unmapped project completes with no examinations.
+The operator action accepts project scopes only and skips owner corrections.
+
+Tier 2 is opt-in. Set `Verifier:Enabled` to true to send bounded excerpts and
+claim text to the configured CLI provider. Supported providers are `agy`, `codex`,
+and `copilot`. Include the selected provider in `Verifier:AllowedProviders`.
+The process uses a temporary working directory. Supply the provider's service
+credentials through its environment. Optional settings include `Verifier:Model`,
+`Verifier:Executable` (absolute path), and `Verifier:TimeoutSeconds` (1–60).
+A verdict needs exact lines from the captured snapshot. If the advisor is
+unavailable, returns invalid evidence, or exhausts the shared 60-second budget,
+an unverified claim stays Unverified. The dashboard shows the configured scope
+count and Tier 2 status. Inspectors and filters show Unverified even though list
+cards omit the default badge.
+
 To consolidate or rename tags, select an exact scope and use **Merge or rename
 tag**. `POST /api/memory/tags/merge` accepts JSON such as
 `{ "scope": "personal", "sourceTag": "old-tag", "targetTag": "new-tag", "reason": "Consolidate names" }`;

@@ -19,6 +19,11 @@ public sealed partial class CompanionAccessTests
         })
         {
             await using var app = standalone.WithWebHostBuilder(webHost => webHost
+                .UseSetting("Verifier:Enabled", enabled.ToString())
+                .UseSetting("Verifier:Provider", provider)
+                .UseSetting("Verifier:AllowedProviders", allowlist)
+                .UseSetting("Verifier:Executable", "/bin/true")
+                .UseSetting("Verifier:ScopeRepositories:Example", "/private/checkout")
                 .UseSetting("SemanticCurator:Enabled", enabled.ToString())
                 .UseSetting("SemanticCurator:Provider", provider)
                 .UseSetting("SemanticCurator:AllowedProviders", allowlist)
@@ -31,6 +36,12 @@ public sealed partial class CompanionAccessTests
             var body = await response.Content.ReadAsStringAsync();
             using var json = JsonDocument.Parse(body);
             Assert.Equal(JsonValueKind.Array, json.RootElement.GetProperty("sources").ValueKind);
+            var verifier = json.RootElement.GetProperty("verifier");
+            Assert.Equal(4, verifier.EnumerateObject().Count());
+            Assert.Equal(active, verifier.GetProperty("active").GetBoolean());
+            Assert.Equal(enabled, verifier.GetProperty("enabled").GetBoolean());
+            Assert.Equal(expectedProvider, verifier.GetProperty("provider").GetString());
+            Assert.Equal(1, verifier.GetProperty("mappedScopeCount").GetInt32());
             var status = json.RootElement.GetProperty("semanticCurator");
             Assert.Equal(5, status.EnumerateObject().Count());
             Assert.Equal(enabled, status.GetProperty("enabled").GetBoolean());

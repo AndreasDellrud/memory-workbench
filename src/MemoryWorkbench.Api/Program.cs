@@ -47,6 +47,9 @@ if (companionAccess.Restricted)
 builder.Services.AddSingleton<FixtureCandidateExtractor>();
 builder.Services.AddSingleton<MemoryMaintenancePlanner>();
 builder.Services.AddSingleton<IVerificationEvidenceReader, AuthorizedSyntheticVerificationEvidenceReader>();
+builder.Services.AddSingleton<RepositoryVerifier>();
+builder.Services.AddSingleton<ExamineRepositoryClaims>(services =>
+    services.GetRequiredService<RepositoryVerifier>().ExamineAsync);
 builder.Services.AddSingleton(services =>
 {
     var advisor = CliSemanticCuratorAdvisor.FromConfiguration(
@@ -96,11 +99,12 @@ app.MapMemoryInspection();
 app.MapMemoryScopeManagement();
 
 app.MapGet("/api/dashboard", async (
-    WorkbenchRepository repository, SemanticCuratorStatus curator, CancellationToken cancellationToken) =>
+    WorkbenchRepository repository, SemanticCuratorStatus curator, RepositoryVerifier verifier, CancellationToken cancellationToken) =>
     Results.Ok(new
     {
         sources = (await repository.GetIngestionsAsync(cancellationToken)).Select(DescribeIngestion),
-        semanticCurator = curator
+        semanticCurator = curator,
+        verifier = verifier.Status
     }));
 
 app.MapPost("/internal/recovery/accepted-work", async (

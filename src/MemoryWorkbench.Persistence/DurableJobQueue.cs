@@ -5,9 +5,9 @@ using Npgsql;
 
 namespace MemoryWorkbench.Persistence;
 
-public enum DurableJobKind { Maintenance, Ingestion, Review, TagBackfill }
+public enum DurableJobKind { Maintenance, Ingestion, Review, TagBackfill, VerifyScope }
 
-// TargetId identifies the request, source record, or exact scope for a tag backfill.
+// TargetId identifies the request, source record, or exact scope for an operator maintenance job.
 public sealed record DurableJob(string Id, DurableJobKind Kind, string TargetId)
 {
     [JsonPropertyName("availableAt")]
@@ -27,15 +27,22 @@ public sealed record DurableJob(string Id, DurableJobKind Kind, string TargetId)
 
 public sealed class DurableJobQueue(IDocumentStore store)
 {
-    public async Task<string> EnqueueTagBackfillAsync(string scope, int maxItems, CancellationToken cancellationToken)
+    public Task<string> EnqueueTagBackfillAsync(string scope, int maxItems, CancellationToken cancellationToken) =>
+        EnqueueScopeJobAsync(DurableJobKind.TagBackfill, "tag-backfill", scope, maxItems, cancellationToken);
+
+    public Task<string> EnqueueVerifyScopeAsync(string scope, int maxItems, CancellationToken cancellationToken) =>
+        EnqueueScopeJobAsync(DurableJobKind.VerifyScope, "verify-scope", scope, maxItems, cancellationToken);
+
+    private async Task<string> EnqueueScopeJobAsync(
+        DurableJobKind kind, string prefix, string scope, int maxItems, CancellationToken cancellationToken)
     {
-        var scopeKey = MemoryScope.ParseExact(scope).Key;
+        var scopeKey = MemoryScope.ParseExact(scope, kind == DurableJobKind.VerifyScope ? MemoryScopeKind.Project : null).Key;
         if (maxItems is < 1 or > 1000)
             throw new ArgumentOutOfRangeException(nameof(maxItems), "MaxItems must be between 1 and 1000.");
 
-        var id = $"tag-backfill-{Guid.NewGuid():N}";
+        var id = $"{prefix}-{Guid.NewGuid():N}";
         await using var session = store.LightweightSession();
-        session.Insert(new DurableJob(id, DurableJobKind.TagBackfill, scopeKey)
+        session.Insert(new DurableJob(id, kind, scopeKey)
         {
             MaxItems = maxItems,
             AvailableAtUnixMilliseconds = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()

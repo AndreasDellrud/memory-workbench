@@ -44,7 +44,8 @@ public enum MemoryVerification
 public enum VerificationOutcome
 {
     Supports,
-    Refutes
+    Refutes,
+    Stale
 }
 
 public sealed record MemoryEvidence
@@ -217,7 +218,8 @@ public static class AgentMemoryFactory
             throw new ArgumentException($"{submission.Kind} requires a related memory id.", nameof(submission));
         }
 
-        if (submission.Kind == AgentMemoryKind.VerificationEvidence && submission.VerificationOutcome is null)
+        if (submission.Kind == AgentMemoryKind.VerificationEvidence
+            && submission.VerificationOutcome is not (VerificationOutcome.Supports or VerificationOutcome.Refutes))
         {
             throw new ArgumentException("Verification evidence requires an outcome.", nameof(submission));
         }

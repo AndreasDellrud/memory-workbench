@@ -862,6 +862,7 @@
       </div>
 
       <div class="topbar-right">
+        <span id="verifier-badge" class="health-pill" role="status" hidden></span>
         <span id="curator-badge" class="health-pill" role="status">Checking curator…</span>
         <span id="health-badge" class="health-pill" role="status">
           <span class="dot dot-active" aria-hidden="true"></span>
@@ -1017,6 +1018,16 @@
           </div>
 
           <section id="scope-maintenance" class="scope-maintenance" aria-label="Scope maintenance" hidden>
+            <div id="project-verification">
+              <form id="verify-form">
+                <label class="field-label" for="verify-max">Maximum observations
+                  <input id="verify-max" class="text-input" type="number" min="1" max="1000" step="1" value="100" required>
+                </label>
+                <button id="verify-submit" class="btn" type="submit">Verify scope</button>
+              </form>
+              <p>Check cited evidence in the repository mapped to this project scope.</p>
+              <p id="verify-status" role="status" aria-live="polite"></p>
+            </div>
             <form id="tag-backfill-form">
               <label class="field-label" for="tag-backfill-max">Maximum observations
                 <input id="tag-backfill-max" class="text-input" type="number" min="1" max="1000" step="1" value="100" required>
@@ -1677,10 +1688,12 @@
 
         $('#active-scope-label').textContent = state.query.project ? `Scope: ${state.query.project}` : 'All Scopes';
         $('#scope-maintenance').hidden = !state.query.project;
+        $('#project-verification').hidden = !state.query.project || state.query.project === 'personal' || state.query.project.startsWith('owner:');
         if (maintenanceScope !== state.query.project) {
           maintenanceScope = state.query.project;
           maintenanceScopeVersion++;
           $('#tag-backfill-status').textContent = '';
+          $('#verify-status').textContent = '';
           $('#tag-merge-form').reset();
           $('#tag-merge-status').textContent = '';
         }
@@ -1801,9 +1814,11 @@
           const pills = el('div', 'pill-group');
           pills.append(
             el('span', lifecyclePillClass(item.lifecycle), item.lifecycle),
-            el('span', authorityPillClass(item.authority), item.authority),
-            el('span', verificationPillClass(item.verification), item.verification)
+            el('span', authorityPillClass(item.authority), item.authority)
           );
+          if (item.verification !== 'Unverified') {
+            pills.append(el('span', verificationPillClass(item.verification), item.verification));
+          }
           const scopePill = el('span', 'pill pill-scope', shortScopeName(item.project));
           scopePill.title = item.project;
           pills.append(scopePill);
@@ -2223,9 +2238,15 @@
         const ctrl = new AbortController();
         sourcesCtrl = ctrl;
         try {
-          const { sources: rows, semanticCurator: curator } = await request('/api/dashboard', { signal: ctrl.signal });
+          const { sources: rows, semanticCurator: curator, verifier } = await request('/api/dashboard', { signal: ctrl.signal });
           if (ctrl.signal.aborted) return;
           state.sources = rows;
+          const verifierBadge = $('#verifier-badge');
+          verifierBadge.hidden = !verifier;
+          if (verifier) {
+            verifierBadge.className = verifier.enabled && !verifier.active ? 'health-pill degraded' : 'health-pill';
+            verifierBadge.textContent = `Verifier: ${verifier.mappedScopeCount} mapped · Tier 2 ${verifier.active ? verifier.provider : verifier.enabled ? 'inactive' : 'off'}`;
+          }
           const badge = $('#curator-badge');
           badge.textContent = curator.active ? `Curator: ${curator.provider}`
             : curator.enabled ? 'Curator inactive' : 'Curator off';
@@ -2247,6 +2268,7 @@
         } catch (err) {
           if (ctrl.signal.aborted) return;
           state.sourcesLoaded = false;
+          $('#verifier-badge').hidden = true;
           const badge = $('#curator-badge');
           badge.textContent = 'Curator status unavailable';
           badge.className = 'health-pill degraded';
@@ -2680,6 +2702,35 @@
           }
         } catch (err) {
           if (maintenanceScopeVersion === version) status.textContent = `Tag merge failed: ${err.message}`;
+        } finally {
+          button.disabled = false;
+        }
+      });
+
+      $('#verify-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const scope = state.query.project;
+        const version = maintenanceScopeVersion;
+        const input = $('#verify-max');
+        if ($('#project-verification').hidden || !scope || !input.reportValidity()) return;
+        const maxItems = Number(input.value);
+        const button = $('#verify-submit');
+        const status = $('#verify-status');
+        button.disabled = true;
+        status.textContent = 'Requesting verification…';
+        try {
+          const { token } = await request('/api/antiforgery');
+          if (maintenanceScopeVersion !== version) return;
+          const result = await request('/api/memory/verify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
+            body: JSON.stringify({ scope, maxItems })
+          });
+          if (maintenanceScopeVersion !== version) return;
+          status.textContent = `Verification queued for ${scope}. Run ID: ${result.runId}. Results appear after the worker finishes.`;
+          await loadMemories(state.offset, false, true);
+        } catch (err) {
+          if (maintenanceScopeVersion === version) status.textContent = `Verification could not be requested: ${err.message}`;
         } finally {
           button.disabled = false;
         }

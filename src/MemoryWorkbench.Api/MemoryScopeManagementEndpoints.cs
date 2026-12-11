@@ -10,13 +10,29 @@ internal static class MemoryScopeManagementEndpoints
     public static void MapMemoryScopeManagement(this WebApplication app)
     {
         app.MapPost("/api/memory/tag-backfill", async (
-            TagBackfillRequest request,
+            ScopeMaintenanceRequest request,
             DurableJobQueue queue,
             CancellationToken cancellationToken) =>
         {
             try
             {
                 var runId = await queue.EnqueueTagBackfillAsync(request.Scope, request.MaxItems, cancellationToken);
+                return Results.Accepted($"/api/memory-maintenance/runs?scope={Uri.EscapeDataString(request.Scope)}", new { runId });
+            }
+            catch (ArgumentException exception)
+            {
+                return Results.BadRequest(new { error = exception.Message });
+            }
+        }).AddEndpointFilter(ValidateLocalOperatorAsync);
+
+        app.MapPost("/api/memory/verify", async (
+            ScopeMaintenanceRequest request,
+            DurableJobQueue queue,
+            CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                var runId = await queue.EnqueueVerifyScopeAsync(request.Scope, request.MaxItems, cancellationToken);
                 return Results.Accepted($"/api/memory-maintenance/runs?scope={Uri.EscapeDataString(request.Scope)}", new { runId });
             }
             catch (ArgumentException exception)
@@ -142,7 +158,7 @@ internal static class MemoryScopeManagementEndpoints
         }
     }
 
-    private sealed record TagBackfillRequest(string Scope, int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);
+    private sealed record ScopeMaintenanceRequest(string Scope, int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);
 
     private sealed record TagMergeRequest(string? Scope, string? SourceTag, string? TargetTag, string? Reason);
 

@@ -5,13 +5,17 @@ using MemoryWorkbench.Persistence;
 
 namespace MemoryWorkbench.Api.Jobs;
 
+public delegate Task<IReadOnlyList<TrustedVerificationExamination>> ExamineRepositoryClaims(
+    string scope, IReadOnlyList<AgentMemoryRecord> candidates, CancellationToken cancellationToken);
+
 public sealed class MemoryMaintenanceExecutor(
     AgentMemoryRepository repository,
     MemoryMaintenancePlanner planner,
     IVerificationEvidenceReader evidenceReader,
     WorkbenchMetrics metrics,
     ISemanticCuratorAdvisor? semanticAdvisor = null,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null,
+    ExamineRepositoryClaims? examineRepositoryClaims = null)
 {
     public const int MaximumUnavailableAttemptsPerReport =
         TrustedVerificationPolicy.MaximumUnavailableAttemptsPerReport;
@@ -22,7 +26,8 @@ public sealed class MemoryMaintenanceExecutor(
         MaintenanceRole role,
         int maxItems,
         string? targetReportMemoryId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool verifyScope = false)
     {
         var started = Stopwatch.GetTimestamp();
         var outcome = MaintenanceOutcome.Failed;
@@ -39,13 +44,18 @@ public sealed class MemoryMaintenanceExecutor(
             var startedAtUtc = DateTimeOffset.UtcNow;
             IReadOnlyList<TrustedVerificationExamination> examinations = [];
             var command = new MemoryMaintenanceCommand(
-                runId, scope.Key, role, maxItems, startedAtUtc, targetReportMemoryId);
+                runId, scope.Key, role, maxItems, startedAtUtc, targetReportMemoryId, verifyScope);
             var advice = SemanticCuratorAdvice.Empty;
             if (role is MaintenanceRole.Curator or MaintenanceRole.TagBackfill
                 && semanticAdvisor is not null
                 && semanticAdvisor is not NoOpSemanticCuratorAdvisor)
             {
                 advice = await GetSemanticAdviceAsync(command, semanticAdvisor, cancellationToken);
+            }
+            else if (role == MaintenanceRole.Verifier && verifyScope)
+            {
+                if (examineRepositoryClaims is not null)
+                    (command, examinations) = await ExamineScopeAsync(command, examineRepositoryClaims, cancellationToken);
             }
             else if (role == MaintenanceRole.Verifier)
             {
@@ -121,6 +131,40 @@ public sealed class MemoryMaintenanceExecutor(
                 MaintenanceRole.Verifier => MaintenanceMetricRole.Verifier,
                 _ => MaintenanceMetricRole.Other
             }, outcome, started);
+        }
+    }
+
+    private async Task<(MemoryMaintenanceCommand Command, IReadOnlyList<TrustedVerificationExamination> Examinations)>
+        ExamineScopeAsync(
+        MemoryMaintenanceCommand command,
+        ExamineRepositoryClaims examine,
+        CancellationToken cancellationToken)
+    {
+        if (command.MaxItems is < 1 or > 1000)
+            throw new ArgumentOutOfRangeException(nameof(command));
+
+        var records = await repository.GetForProjectAsync(command.Project, cancellationToken);
+        var assessments = await repository.GetVerificationAssessmentsForProjectAsync(command.Project, cancellationToken);
+        var eligible = MemoryMaintenancePlanner.ScopeVerificationCandidates(command, records, assessments).ToArray();
+        var candidates = eligible.Take(command.MaxItems).ToArray();
+        command = command with { VerificationCandidates = candidates, EligibleVerificationItems = eligible.Length };
+        if (candidates.Length == 0)
+            return (command, []);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(70), timeProvider ?? TimeProvider.System);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        try
+        {
+            var results = await examine(command.Project, candidates, linked.Token).WaitAsync(linked.Token);
+            return (command, results);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch
+        {
+            return (command, []);
         }
     }
 

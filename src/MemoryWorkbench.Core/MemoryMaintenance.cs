@@ -13,7 +13,13 @@ public sealed record MemoryMaintenanceCommand(
     MaintenanceRole Role,
     int MaxItems,
     DateTimeOffset StartedAtUtc,
-    string? TargetReportMemoryId = null);
+    string? TargetReportMemoryId = null,
+    bool VerifyScope = false)
+{
+    public DateTimeOffset? AppliedAtUtc { get; init; }
+    public IReadOnlyList<AgentMemoryRecord> VerificationCandidates { get; init; } = [];
+    public int? EligibleVerificationItems { get; init; }
+}
 
 public sealed record MemoryRecordTransition(
     AgentMemoryRecord Before,
@@ -69,6 +75,9 @@ public sealed class MemoryMaintenancePlanner
         {
             throw new ArgumentOutOfRangeException(nameof(command), "Maintenance max items must be between 1 and 1000.");
         }
+
+        if (command.VerifyScope && command.Role != MaintenanceRole.Verifier)
+            throw new ArgumentException("Only Verifier maintenance can verify a repository scope.", nameof(command));
 
         return command.Role switch
         {
@@ -440,12 +449,184 @@ public sealed class MemoryMaintenancePlanner
         }, "Retained as an agent correction; it remains unverified until separate evidence supports it.");
     }
 
+    public static IEnumerable<AgentMemoryRecord> ScopeVerificationCandidates(
+        MemoryMaintenanceCommand command,
+        IEnumerable<AgentMemoryRecord> records,
+        IEnumerable<MemoryVerificationAssessment> existingAssessments)
+    {
+        if (MemoryScope.Classify(command.Project) != MemoryScopeKind.Project)
+            return [];
+
+        var lastExamined = existingAssessments
+            .Where(assessment => assessment.Project == command.Project)
+            .Where(assessment => assessment.ReportMemoryId == assessment.TargetMemoryId)
+            .GroupBy(assessment => assessment.TargetMemoryId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Max(assessment => assessment.ExaminedAtUtc),
+                StringComparer.Ordinal);
+
+        return records
+            .Where(record => record.Project == command.Project && IsVerifiableTarget(record, command.StartedAtUtc))
+            .OrderBy(record => lastExamined.GetValueOrDefault(record.Id))
+            .ThenBy(record => record.SubmittedAtUtc)
+            .ThenBy(record => record.Id, StringComparer.Ordinal);
+    }
+
+    private static MemoryMaintenancePlan PlanScopeVerification(
+        MemoryMaintenanceCommand command,
+        IReadOnlyList<AgentMemoryRecord> records,
+        IReadOnlyList<TrustedVerificationExamination> examinations,
+        IReadOnlyList<MemoryVerificationAssessment> existingAssessments)
+    {
+        if (MemoryScope.Classify(command.Project) != MemoryScopeKind.Project)
+            return BuildPlan(command, 0, [], []);
+        var eligible = command.EligibleVerificationItems
+            ?? ScopeVerificationCandidates(command, records, existingAssessments).Count();
+        var selected = command.VerificationCandidates.ToDictionary(record => record.Id, StringComparer.Ordinal);
+        var byId = records.ToDictionary(record => record.Id, StringComparer.Ordinal);
+        var transitions = new List<MemoryRecordTransition>();
+        var assessments = new List<MemoryVerificationAssessment>();
+        var assessmentsByClaim = IndexExaminedAssessments(command.Project, existingAssessments);
+        var existingAssessmentIds = existingAssessments
+            .Where(assessment => assessment.Project == command.Project)
+            .Select(assessment => assessment.Id)
+            .ToHashSet(StringComparer.Ordinal);
+        var disputedTargets = records
+            .Where(record => record.Project == command.Project && record.Lifecycle == MemoryLifecycle.Disputed)
+            .Select(record => record.RelatedMemoryId)
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var examination in examinations
+            .Where(examination => examination.ReportMemoryId == examination.TargetMemoryId)
+            .DistinctBy(examination => examination.TargetMemoryId, StringComparer.Ordinal)
+            .Take(command.MaxItems))
+        {
+            if (!selected.TryGetValue(examination.TargetMemoryId, out var snapshot)
+                || snapshot.Project != command.Project
+                || !IsVerifiableTarget(snapshot, command.StartedAtUtc)
+                || TrustedVerificationIdentity.ClaimContentSha256(snapshot.Text) != examination.TargetContentSha256
+                || string.IsNullOrWhiteSpace(examination.VerifierIdentity)
+                || string.IsNullOrWhiteSpace(examination.VerifierPolicyVersion)
+                || string.IsNullOrWhiteSpace(examination.Explanation)
+                || examination.Status switch
+                {
+                    VerificationExaminationStatus.Examined =>
+                        string.IsNullOrWhiteSpace(examination.ArtifactSha256)
+                        || examination.Outcome is not (VerificationOutcome.Supports or VerificationOutcome.Refutes or VerificationOutcome.Stale),
+                    VerificationExaminationStatus.Rejected or VerificationExaminationStatus.Unavailable =>
+                        examination.Outcome is not null,
+                    _ => true
+                })
+            {
+                continue;
+            }
+
+            var assessment = ToAssessment(command, examination) with { OriginalRepositoryCitation = snapshot.Evidence };
+            if (existingAssessmentIds.Contains(assessment.Id))
+                continue;
+
+            if (!byId.TryGetValue(examination.TargetMemoryId, out var target)
+                || target.Project != command.Project
+                || !IsVerifiableTarget(target, command.AppliedAtUtc ?? command.StartedAtUtc)
+                || target.LastVerifierRunId != snapshot.LastVerifierRunId
+                || target.Evidence != snapshot.Evidence
+                || TrustedVerificationIdentity.ClaimContentSha256(target.Text) != examination.TargetContentSha256)
+            {
+                assessment = assessment with
+                {
+                    Status = VerificationExaminationStatus.Rejected,
+                    Outcome = null,
+                    Explanation = "The claim no longer matches the scope, eligibility, content, or evidence examined by the repository verifier."
+                };
+            }
+
+            else if (assessment.Status == VerificationExaminationStatus.Examined
+                && !HasRepositoryAnchor(snapshot.Evidence, assessment))
+            {
+                assessment = assessment with
+                {
+                    Status = VerificationExaminationStatus.Rejected,
+                    Outcome = null,
+                    Explanation = "The examination did not supply a concrete repository anchor for the cited path."
+                };
+            }
+
+            if (target is null || assessment.Status != VerificationExaminationStatus.Examined)
+            {
+                assessments.Add(assessment);
+                continue;
+            }
+
+            var applicable = assessmentsByClaim[(target.Id, assessment.TargetContentSha256)];
+            var previousRepository = LatestRepositoryAssessment(target, applicable);
+            // Use the same ordering for new and persisted assessments, including timestamp ties.
+            if (previousRepository is not null && CompareRepositoryAssessments(assessment, previousRepository) < 0)
+            {
+                assessments.Add(assessment);
+                continue;
+            }
+
+            if (assessment.Outcome == VerificationOutcome.Stale)
+            {
+                assessments.Add(assessment);
+                transitions.Add(new MemoryRecordTransition(target, target with
+                {
+                    Lifecycle = MemoryLifecycle.Stale,
+                    Verification = MemoryVerification.Unverified,
+                    LastVerifierRunId = command.RunId
+                }, assessment.Explanation));
+                continue;
+            }
+
+            var (updated, reason) = ReconcileTrustedOutcomes(target, applicable, assessment, command.RunId);
+            var repositoryOwnsDispute = !disputedTargets.Contains(target.Id)
+                && (target.Lifecycle == MemoryLifecycle.Active
+                    || previousRepository is { RepositoryIntroducedDispute: true }
+                    && previousRepository.CuratorRunAtRepositoryDispute == target.LastCuratorRunId);
+            assessments.Add(repositoryOwnsDispute && updated.Lifecycle == MemoryLifecycle.Disputed
+                ? assessment with { RepositoryIntroducedDispute = true, CuratorRunAtRepositoryDispute = target.LastCuratorRunId }
+                : assessment);
+            if (repositoryOwnsDispute && updated.Verification == MemoryVerification.Supported)
+                updated = updated with { Lifecycle = MemoryLifecycle.Active };
+
+            transitions.Add(new MemoryRecordTransition(target, updated, $"{assessment.Explanation} {reason}"));
+        }
+
+        var plan = BuildPlan(command, Math.Max(eligible, assessments.Count), transitions, assessments);
+        return plan with { Run = plan.Run with { ExaminedItems = assessments.Count } };
+    }
+
+    private static bool HasRepositoryAnchor(MemoryEvidence citation, MemoryVerificationAssessment examination)
+    {
+        var anchor = examination.Evidence;
+        if (anchor.SourceType != "git" || anchor.SourceId.Length is not (40 or 64)
+            || !anchor.SourceId.All(char.IsAsciiHexDigit) || examination.ArtifactSha256.Length != 64
+            || !examination.ArtifactSha256.All(char.IsAsciiHexDigit))
+            return false;
+
+        var path = citation.Locator.Split('#', 2)[0];
+        if (string.IsNullOrWhiteSpace(path) || path.Contains('\\')
+            || path.Split('/').Any(part => part is "" or "." or ".." || part.Equals(".git", StringComparison.OrdinalIgnoreCase)))
+            return false;
+        if (examination.Outcome == VerificationOutcome.Stale)
+            return anchor.Locator == path;
+
+        var prefix = path + "#L";
+        if (!anchor.Locator.StartsWith(prefix, StringComparison.Ordinal) || anchor.Sha256 != examination.ArtifactSha256)
+            return false;
+        var range = anchor.Locator[prefix.Length..].Split("-L", StringSplitOptions.None);
+        return range.Length == 2 && int.TryParse(range[0], out var first) && first > 0
+            && int.TryParse(range[1], out var last) && last >= first;
+    }
+
     private static MemoryMaintenancePlan PlanVerifier(
         MemoryMaintenanceCommand command,
         IReadOnlyList<AgentMemoryRecord> records,
         IReadOnlyList<TrustedVerificationExamination> examinations,
         IReadOnlyList<MemoryVerificationAssessment> existingAssessments)
     {
+        if (command.VerifyScope)
+            return PlanScopeVerification(command, records, examinations, existingAssessments);
+
         var working = records.ToDictionary(record => record.Id, StringComparer.Ordinal);
         var examinationsByReport = examinations
             .GroupBy(examination => examination.ReportMemoryId, StringComparer.Ordinal)
@@ -459,6 +640,10 @@ public sealed class MemoryMaintenancePlanner
             .Where(assessment => string.Equals(assessment.Project, command.Project, StringComparison.Ordinal))
             .Select(assessment => assessment.Id)
             .ToHashSet(StringComparer.Ordinal);
+        var unavailableAttemptsByReport = existingAssessments
+            .Where(assessment => assessment.Project == command.Project
+                && assessment.Status == VerificationExaminationStatus.Unavailable)
+            .ToLookup(assessment => assessment.ReportMemoryId, StringComparer.Ordinal);
         var verificationEvidence = records
             .Where(record => string.Equals(record.Project, command.Project, StringComparison.Ordinal))
             .Where(record => record.Kind == AgentMemoryKind.VerificationEvidence)
@@ -500,10 +685,9 @@ public sealed class MemoryMaintenancePlanner
             }
 
             ValidateExamination(evidence, examination, working);
-            examination = EnforceUnavailableAttemptLimit(examination, existingAssessments);
+            examination = EnforceUnavailableAttemptLimit(examination, unavailableAttemptsByReport[evidence.Id].Count());
             var assessment = ToAssessment(command, examination);
-            if (!existingAssessmentIds.Contains(assessment.Id)
-                && assessments.All(candidate => !string.Equals(candidate.Id, assessment.Id, StringComparison.Ordinal)))
+            if (existingAssessmentIds.Add(assessment.Id))
             {
                 assessments.Add(assessment);
             }
@@ -548,12 +732,7 @@ public sealed class MemoryMaintenancePlanner
             remaining--;
         }
 
-        var allAssessments = existingAssessments
-            .Where(assessment => string.Equals(assessment.Project, command.Project, StringComparison.Ordinal))
-            .Concat(assessments)
-            .GroupBy(assessment => assessment.Id, StringComparer.Ordinal)
-            .Select(group => group.First())
-            .ToArray();
+        var assessmentsByClaim = IndexExaminedAssessments(command.Project, existingAssessments.Concat(assessments));
         foreach (var targetId in affectedTargetIds.OrderBy(id => id, StringComparer.Ordinal))
         {
             if (!working.TryGetValue(targetId, out var target)
@@ -562,36 +741,11 @@ public sealed class MemoryMaintenancePlanner
                 continue;
             }
 
-            var targetDigest = TrustedVerificationIdentity.ClaimContentSha256(target.Text);
-            var outcomes = allAssessments
-                .Where(assessment => assessment.Status == VerificationExaminationStatus.Examined)
-                .Where(assessment => string.Equals(assessment.TargetMemoryId, target.Id, StringComparison.Ordinal))
-                .Where(assessment => string.Equals(
-                    assessment.TargetContentSha256,
-                    targetDigest,
-                    StringComparison.Ordinal))
-                .Select(assessment => assessment.Outcome)
-                .OfType<VerificationOutcome>()
-                .Distinct()
-                .ToArray();
-            if (outcomes.Length == 0)
-            {
-                continue;
-            }
-
-            var updatedTarget = ApplyTrustedOutcomes(target, outcomes, command.RunId);
-            if (updatedTarget != target)
-            {
-                working[target.Id] = updatedTarget;
-                transitions.Add(new MemoryRecordTransition(
-                    target,
-                    updatedTarget,
-                    TrustedOutcomeReason(
-                        updatedTarget.Verification,
-                        allAssessments,
-                        target.Id,
-                        targetDigest)));
-            }
+            var applicable = assessmentsByClaim[(target.Id, TrustedVerificationIdentity.ClaimContentSha256(target.Text))];
+            var repository = LatestRepositoryAssessment(target, applicable);
+            var (updated, reason) = ReconcileTrustedOutcomes(target, applicable, repository, command.RunId);
+            if (updated != target)
+                transitions.Add(new MemoryRecordTransition(target, updated, reason));
         }
 
         if (remaining > 0)
@@ -626,7 +780,8 @@ public sealed class MemoryMaintenancePlanner
             throw new ArgumentException($"Trusted examination for '{report.Id}' does not match the submitted report boundary.", nameof(examination));
         }
 
-        if (examination.Status == VerificationExaminationStatus.Examined && examination.Outcome is null)
+        if (examination.Status == VerificationExaminationStatus.Examined
+            && examination.Outcome is not (VerificationOutcome.Supports or VerificationOutcome.Refutes))
         {
             throw new ArgumentException($"Examined verification report '{report.Id}' requires an outcome.", nameof(examination));
         }
@@ -650,40 +805,77 @@ public sealed class MemoryMaintenancePlanner
         }
     }
 
-    private static AgentMemoryRecord ApplyTrustedOutcomes(
+    private static ILookup<(string TargetId, string ContentDigest), MemoryVerificationAssessment> IndexExaminedAssessments(
+        string project, IEnumerable<MemoryVerificationAssessment> assessments) =>
+        assessments.Where(assessment => assessment.Project == project)
+            .DistinctBy(assessment => assessment.Id, StringComparer.Ordinal)
+            .Where(assessment => assessment.Status == VerificationExaminationStatus.Examined)
+            .ToLookup(assessment => (assessment.TargetMemoryId, assessment.TargetContentSha256));
+
+    private static MemoryVerificationAssessment? LatestRepositoryAssessment(
+        AgentMemoryRecord target, IEnumerable<MemoryVerificationAssessment> applicable)
+    {
+        MemoryVerificationAssessment? latest = null;
+        foreach (var assessment in applicable)
+        {
+            if (assessment.ReportMemoryId == assessment.TargetMemoryId
+                && assessment.Outcome is VerificationOutcome.Supports or VerificationOutcome.Refutes or VerificationOutcome.Stale
+                && target.Evidence == assessment.OriginalRepositoryCitation
+                && HasRepositoryAnchor(target.Evidence, assessment)
+                && (latest is null || CompareRepositoryAssessments(assessment, latest) > 0))
+            {
+                latest = assessment;
+            }
+        }
+
+        return latest;
+    }
+
+    private static int CompareRepositoryAssessments(
+        MemoryVerificationAssessment first, MemoryVerificationAssessment second)
+    {
+        var order = first.ExaminedAtUtc.CompareTo(second.ExaminedAtUtc);
+        return order == 0 ? StringComparer.Ordinal.Compare(first.Id, second.Id) : order;
+    }
+
+    private static (AgentMemoryRecord Updated, string Reason) ReconcileTrustedOutcomes(
         AgentMemoryRecord target,
-        IReadOnlyCollection<VerificationOutcome> outcomes,
+        IEnumerable<MemoryVerificationAssessment> applicable,
+        MemoryVerificationAssessment? repository,
         string runId)
     {
-        var verification = outcomes.Count > 1
-            ? MemoryVerification.Contested
-            : outcomes.Single() == VerificationOutcome.Supports
-                ? MemoryVerification.Supported
-                : MemoryVerification.Refuted;
+        var syntheticOutcomes = applicable
+            .Where(assessment => assessment.ReportMemoryId != assessment.TargetMemoryId)
+            .Select(assessment => assessment.Outcome)
+            .Where(outcome => outcome is VerificationOutcome.Supports or VerificationOutcome.Refutes)
+            .ToArray();
+        var repositoryOutcome = repository?.Outcome is VerificationOutcome.Supports or VerificationOutcome.Refutes
+            ? repository.Outcome : null;
+        var count = syntheticOutcomes.Length + (repositoryOutcome.HasValue ? 1 : 0);
+        if (count == 0)
+            return (target, string.Empty);
 
-        return target with
+        var supports = repositoryOutcome == VerificationOutcome.Supports || syntheticOutcomes.Contains(VerificationOutcome.Supports);
+        var refutes = repositoryOutcome == VerificationOutcome.Refutes || syntheticOutcomes.Contains(VerificationOutcome.Refutes);
+        var verification = supports && refutes ? MemoryVerification.Contested
+            : supports ? MemoryVerification.Supported : MemoryVerification.Refuted;
+
+        return (target with
         {
-            Lifecycle = verification is MemoryVerification.Refuted or MemoryVerification.Contested
-                ? MemoryLifecycle.Disputed
-                : target.Lifecycle,
+            Lifecycle = refutes ? MemoryLifecycle.Disputed : target.Lifecycle,
             Verification = verification,
             LastVerifierRunId = runId
-        };
+        }, verification == MemoryVerification.Contested
+            ? $"Distinct trusted assessments disagree for this claim; all {count} applicable assessments remain inspectable and the claim remains disputed."
+            : $"Derived {verification} from {count} durable trusted assessment(s).");
     }
 
     private static TrustedVerificationExamination EnforceUnavailableAttemptLimit(
         TrustedVerificationExamination examination,
-        IReadOnlyList<MemoryVerificationAssessment> existingAssessments)
+        int unavailableAttempts)
     {
-        if (examination.Status != VerificationExaminationStatus.Unavailable)
-        {
-            return examination;
-        }
-
-        var unavailableAttempts = existingAssessments.Count(assessment =>
-            string.Equals(assessment.ReportMemoryId, examination.ReportMemoryId, StringComparison.Ordinal)
-            && assessment.Status == VerificationExaminationStatus.Unavailable);
-        return unavailableAttempts < TrustedVerificationPolicy.MaximumUnavailableAttemptsPerReport
+        return examination.Status != VerificationExaminationStatus.Unavailable
+            || unavailableAttempts < TrustedVerificationPolicy.MaximumUnavailableAttemptsPerReport
             ? examination
             : examination with
             {
@@ -694,28 +886,15 @@ public sealed class MemoryMaintenancePlanner
             };
     }
 
-    private static string TrustedOutcomeReason(
-        MemoryVerification verification,
-        IReadOnlyList<MemoryVerificationAssessment> assessments,
-        string targetId,
-        string targetDigest)
-    {
-        var applicableCount = assessments.Count(assessment =>
-            assessment.Status == VerificationExaminationStatus.Examined
-            && string.Equals(assessment.TargetMemoryId, targetId, StringComparison.Ordinal)
-            && string.Equals(assessment.TargetContentSha256, targetDigest, StringComparison.Ordinal));
-        return verification == MemoryVerification.Contested
-            ? $"Distinct trusted assessments disagree for this claim; all {applicableCount} assessments remain inspectable and the claim remains disputed."
-            : $"Derived {verification} from {applicableCount} durable trusted assessment(s).";
-    }
-
     private static MemoryVerificationAssessment ToAssessment(
         MemoryMaintenanceCommand command,
         TrustedVerificationExamination examination) => new()
         {
-            Id = examination.Status == VerificationExaminationStatus.Examined
-                ? TrustedVerificationIdentity.AssessmentId(examination)
-                : $"{command.RunId}:{examination.ReportMemoryId}:{examination.Status}:assessment",
+            Id = command.VerifyScope
+                ? $"{command.RunId}:{examination.TargetMemoryId}:assessment"
+                : examination.Status == VerificationExaminationStatus.Examined
+                    ? TrustedVerificationIdentity.AssessmentId(examination)
+                    : $"{command.RunId}:{examination.ReportMemoryId}:{examination.Status}:assessment",
             RunId = command.RunId,
             Project = command.Project,
             ReportMemoryId = examination.ReportMemoryId,
@@ -780,7 +959,8 @@ public sealed class MemoryMaintenancePlanner
             UnsupportedItems = transitions.Count(transition =>
                 transition.After.LastVerifierRunId == command.RunId
                 && transition.After.Verification == MemoryVerification.Unverified
-                && transition.After.Kind != AgentMemoryKind.VerificationEvidence),
+                && transition.After.Kind != AgentMemoryKind.VerificationEvidence
+                && (!command.VerifyScope || transition.After.Lifecycle != MemoryLifecycle.Stale)),
             UnavailableEvidenceItems = assessments.Count(assessment =>
                 assessment.Status == VerificationExaminationStatus.Unavailable),
             BudgetExhausted = eligibleItems > command.MaxItems,
