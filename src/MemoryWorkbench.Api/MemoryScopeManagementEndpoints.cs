@@ -42,8 +42,9 @@ internal static class MemoryScopeManagementEndpoints
     {
         var context = invocation.HttpContext;
         context.Response.Headers.CacheControl = "no-store";
-        var host = context.Request.Host.Host.Trim('[', ']');
+        var host = context.Request.Host.Host.Trim('[', ']').TrimEnd('.');
         var localHost = host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) && host.Length > ".localhost".Length)
             || IPAddress.TryParse(host, out var hostAddress) && IsLoopback(hostAddress);
         if (context.RequestServices.GetRequiredService<CompanionAccess>().Restricted
             || !localHost || !IsLoopback(context.Connection.RemoteIpAddress))
