@@ -36,6 +36,8 @@ public sealed record MemoryInspectionQuery(
     int Limit,
     int Offset)
 {
+    public string[] Tags { get; init; } = [];
+
     public const int DefaultLimit = 25;
     public const int MaximumLimit = 100;
     public const int MaximumOffset = 100_000;
@@ -136,6 +138,13 @@ public sealed partial class MemoryInspection(IDocumentStore store, NpgsqlDataSou
                     (d.data #>> '{Evidence,Locator}'), (d.data ->> 'Uncertainty')) as fields(value)
                     where strpos(lower(fields.value), lower(?)) > 0)
                 """, search));
+        }
+
+        foreach (var tag in filter.Tags)
+        {
+            // JSON containment treats documents with absent, null, or empty tags as non-matches.
+            var encoded = System.Text.Json.JsonSerializer.Serialize(new[] { tag });
+            query = query.Where(memory => memory.MatchesSql("(d.data -> 'Tags') @> cast(? as jsonb)", encoded));
         }
 
         var total = await query.LongCountAsync(cancellationToken);

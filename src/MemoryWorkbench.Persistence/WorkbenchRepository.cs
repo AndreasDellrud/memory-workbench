@@ -306,6 +306,12 @@ public sealed class WorkbenchRepository(IDocumentStore store)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit ?? 1, 1);
         await using var session = store.QuerySession();
+        return await GetCandidatesForProjectAsync(session, project, cancellationToken, limit);
+    }
+
+    internal static async Task<IReadOnlyList<KnowledgeCandidate>> GetCandidatesForProjectAsync(
+        IQuerySession session, string project, CancellationToken cancellationToken, int? limit)
+    {
         var query = session.Query<KnowledgeCandidate>()
             .Where(candidate => candidate.Project == project)
             .OrderBy(candidate => candidate.ArchiveId)

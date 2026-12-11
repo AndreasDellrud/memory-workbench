@@ -1,3 +1,4 @@
+using System.Data;
 using JasperFx;
 using Marten;
 using MemoryWorkbench.Core;
@@ -56,11 +57,75 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         var scope = MemoryScope.Parse(project);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit ?? 1, 1);
         await using var session = store.QuerySession();
+        return await GetForProjectAsync(session, scope.Key, cancellationToken, limit);
+    }
+
+    private static async Task<IReadOnlyList<AgentMemoryRecord>> GetForProjectAsync(
+        IQuerySession session, string project, CancellationToken cancellationToken, int? limit)
+    {
         var query = session.Query<AgentMemoryRecord>()
-            .Where(memory => memory.Project == scope.Key)
+            .Where(memory => memory.Project == project)
             .OrderBy(memory => memory.SubmittedAtUtc)
             .ThenBy(memory => memory.Id);
         return await (limit is { } maximum ? query.Take(maximum) : query).ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<AgentMemoryRecord>> SearchForProjectAsync(
+        string project, string? query, IReadOnlyList<string> tags, CancellationToken cancellationToken)
+    {
+        var scope = MemoryScope.Parse(project);
+        await using var session = store.QuerySession();
+        return await SearchForProjectAsync(session, scope.Key, query, tags, cancellationToken);
+    }
+
+    public async Task<(IReadOnlyList<KnowledgeCandidate> Candidates,
+        IReadOnlyList<AgentMemoryRecord> Memories, IReadOnlyList<AgentMemoryRecord> Matches)> GetRankedSnapshotAsync(
+        string project, string? query, IReadOnlyList<string> tags, int recordCap, CancellationToken cancellationToken)
+    {
+        var scope = MemoryScope.Parse(project);
+        await using var session = store.LightweightSession(new Marten.Services.SessionOptions
+        {
+            IsolationLevel = IsolationLevel.RepeatableRead
+        });
+        await session.BeginTransactionAsync(cancellationToken);
+        var candidates = await WorkbenchRepository.GetCandidatesForProjectAsync(
+            session, scope.Key, cancellationToken, recordCap + 1);
+        var memories = await GetForProjectAsync(session, scope.Key, cancellationToken, recordCap + 1);
+        var matches = candidates.Count + memories.Count > recordCap
+            ? []
+            : await SearchForProjectAsync(session, scope.Key, query, tags, cancellationToken);
+        return (candidates, memories, matches);
+    }
+
+    private async Task<IReadOnlyList<AgentMemoryRecord>> SearchForProjectAsync(
+        IQuerySession session, string project, string? query, IReadOnlyList<string> tags, CancellationToken cancellationToken)
+    {
+        var pattern = query is null ? null : "%" + query
+            .Replace("~", "~~", StringComparison.Ordinal)
+            .Replace("%", "~%", StringComparison.Ordinal)
+            .Replace("_", "~_", StringComparison.Ordinal) + "%";
+        using var identifiers = new Npgsql.NpgsqlCommandBuilder();
+        var schema = identifiers.QuoteIdentifier(store.Options.DatabaseSchemaName);
+        return await session.QueryAsync<AgentMemoryRecord>($$"""
+            select memory.data
+            from {{schema}}.mt_doc_agentmemoryrecord as memory
+            cross join (select nullif(?, '') as query, ? as pattern, cast(? as jsonb) as tags) as filter
+            cross join lateral (
+                select websearch_to_tsquery('english', filter.query) as keywords,
+                    to_tsvector('english', concat_ws(' ', memory.data ->> 'Text',
+                        memory.data ->> 'Uncertainty', memory.data ->> 'SubmittedBy',
+                        memory.data #>> '{Evidence,SourceId}', memory.data #>> '{Evidence,Locator}')) as terms,
+                    exists (select 1 from (values (memory.data ->> 'Text'), (memory.data ->> 'Uncertainty'),
+                        (memory.data ->> 'SubmittedBy'), (memory.data #>> '{Evidence,SourceId}'),
+                        (memory.data #>> '{Evidence,Locator}')) as fields(value)
+                        where fields.value ilike filter.pattern escape '~') as literal_match
+            ) as search
+            where memory.data ->> 'Project' = ?
+                and (filter.tags = '[]'::jsonb or memory.data -> 'Tags' @> filter.tags)
+                and (filter.query is null or search.terms @@ search.keywords or search.literal_match)
+            order by ts_rank_cd(search.terms, search.keywords) desc nulls last,
+                search.literal_match desc, (memory.data ->> 'SubmittedAtUtc')::timestamptz desc, memory.id collate "C"
+            """, cancellationToken, query ?? "", pattern ?? "", System.Text.Json.JsonSerializer.Serialize(tags), project);
     }
 
     public async Task<IReadOnlyList<MemoryHistoryEntry>> GetHistoryAsync(
@@ -358,6 +423,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         && left.Kind == right.Kind
         && left.Authority == right.Authority
         && Equals(left.Evidence, right.Evidence)
+        && left.Tags.SequenceEqual(right.Tags, StringComparer.Ordinal)
         && string.Equals(left.Uncertainty, right.Uncertainty, StringComparison.Ordinal)
         && string.Equals(left.RelatedMemoryId, right.RelatedMemoryId, StringComparison.Ordinal)
         && left.VerificationOutcome == right.VerificationOutcome

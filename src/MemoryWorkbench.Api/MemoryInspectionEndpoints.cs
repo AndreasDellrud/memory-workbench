@@ -11,7 +11,7 @@ internal static class MemoryInspectionEndpoints
 {
     private static readonly HashSet<string> SearchParameters = new(StringComparer.OrdinalIgnoreCase)
     {
-        "project", "scope", "scopeKind", "lifecycle", "kind", "verification", "q", "sort", "limit", "offset"
+        "project", "scope", "scopeKind", "lifecycle", "kind", "verification", "q", "tag", "tags", "sort", "limit", "offset"
     };
 
     public static void MapMemoryInspection(this WebApplication app)
@@ -71,7 +71,7 @@ internal static class MemoryInspectionEndpoints
         error = null;
         foreach (var (key, values) in query)
         {
-            if (!SearchParameters.Contains(key) || values.Count != 1)
+            if (!SearchParameters.Contains(key) || (values.Count != 1 && !ContextLookup.IsTagParameter(key)))
             {
                 error = "Supply only recognized search parameters, once each.";
                 return false;
@@ -122,8 +122,23 @@ internal static class MemoryInspectionEndpoints
             || !TryReadBound(query, "offset", 0, 0, MemoryInspectionQuery.MaximumOffset, out var offset, out error))
             return false;
 
+        var rawTags = ContextLookup.ReadTags(query);
+        string[] tags;
+        try
+        {
+            tags = MemoryTags.Normalize(rawTags, requireTag: rawTags is not null);
+        }
+        catch (ArgumentException exception)
+        {
+            error = exception.Message;
+            return false;
+        }
+
         filter = new MemoryInspectionQuery(parsed?.Key, scopeKind, lifecycle, kind, verification,
-            string.IsNullOrWhiteSpace(search) ? null : search.Trim(), sort == "oldest", limit, offset);
+            string.IsNullOrWhiteSpace(search) ? null : search.Trim(), sort == "oldest", limit, offset)
+        {
+            Tags = tags
+        };
         return true;
     }
 

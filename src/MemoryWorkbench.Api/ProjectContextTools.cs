@@ -17,9 +17,15 @@ public sealed class ProjectContextTools(
         string project,
         [Description("Optional exact scope kind assertion: 'Project' or 'Owner'. When supplied, must match the scope format.")]
         string? scopeKind = null,
+        [Description("Optional full-text or literal query for memories in this exact scope (1 to 200 printable characters).")]
+        string? query = null,
+        [Description("Optional maximum number of matching memories to return (1 to 50).")]
+        int? limit = null,
+        [Description("Optional list of one to five tags. A memory must contain every supplied tag.")]
+        string[]? tags = null,
         CancellationToken cancellationToken = default)
     {
-        var result = await reader.ReadAsync(project, scopeKind, null, cancellationToken);
+        var result = await reader.ReadAsync(project, scopeKind, null, cancellationToken, query, limit, tags);
         var context = result.Context ?? throw new ArgumentException(
             result.Error ?? "An exact project or owner/personal scope is required.",
             nameof(project));
@@ -50,6 +56,8 @@ public sealed class ProjectContextTools(
         DateTimeOffset? validUntilUtc = null,
         [Description("Optional exact scope kind assertion: 'Project' or 'Owner'. When supplied, must match the scope format.")]
         string? scopeKind = null,
+        [Description("Optional list of up to five normalized tag slugs.")]
+        string[]? tags = null,
         CancellationToken cancellationToken = default) =>
         submissionCoordinator.SubmitAsync(new AgentMemorySubmission
         {
@@ -65,6 +73,7 @@ public sealed class ProjectContextTools(
                 SourceId = sourceId,
                 Locator = locator
             },
+            Tags = tags,
             Uncertainty = uncertainty,
             ValidUntilUtc = validUntilUtc
         }, cancellationToken);

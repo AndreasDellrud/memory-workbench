@@ -21,7 +21,13 @@ public sealed class CompanionContextTools(ProjectContextReader reader, IHttpCont
         RequestContext<CallToolRequestParams> request,
         CancellationToken cancellationToken,
         [Description("Optional exact scope kind assertion: 'Project' or 'Owner'. When supplied, must match the scope format.")]
-        string? scopeKind = null)
+        string? scopeKind = null,
+        [Description("Optional full-text or literal query for memories in this exact scope (1 to 200 printable characters).")]
+        string? query = null,
+        [Description("Optional maximum number of matching memories to return (1 to 50).")]
+        int? limit = null,
+        [Description("Optional list of one to five tags. A memory must contain every supplied tag.")]
+        string[]? tags = null)
     {
         // Read during this stateless HTTP invocation; never retain request or credential state.
         var http = httpContextAccessor.HttpContext;
@@ -29,7 +35,7 @@ public sealed class CompanionContextTools(ProjectContextReader reader, IHttpCont
         if (grant is not { ReadOnlyMcp: true }) return Failure(403);
         try
         {
-            var result = await reader.ReadAsync(project, scopeKind, grant, cancellationToken);
+            var result = await reader.ReadAsync(project, scopeKind, grant, cancellationToken, query, limit, tags);
             if (result.StatusCode != StatusCodes.Status200OK) return Failure(result.StatusCode);
             var response = new CallToolResult
             {
@@ -59,7 +65,7 @@ public sealed class CompanionContextTools(ProjectContextReader reader, IHttpCont
         IsError = true,
         Content = [new TextContentBlock { Text = status switch
         {
-            400 => "Context unavailable: invalid project or scope (400).",
+            400 => "Context unavailable: invalid scope or lookup parameters (400).",
             403 => "Context unavailable: access denied (403).",
             413 => "Context unavailable: response too large (413).",
             _ => "Context unavailable: request failed (500)."

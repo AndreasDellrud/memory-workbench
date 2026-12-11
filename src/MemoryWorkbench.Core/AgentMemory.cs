@@ -64,6 +64,7 @@ public sealed record AgentMemorySubmission
     public required string SubmittedBy { get; init; }
     public required AgentMemoryKind Kind { get; init; }
     public required MemoryEvidence Evidence { get; init; }
+    public string[]? Tags { get; init; }
     public string? Uncertainty { get; init; }
     public string? RelatedMemoryId { get; init; }
     public VerificationOutcome? VerificationOutcome { get; init; }
@@ -93,6 +94,12 @@ public sealed record AgentMemoryRecord
     public required MemoryEvidence Evidence { get; init; }
     public required MemoryLifecycle Lifecycle { get; init; }
     public required MemoryVerification Verification { get; init; }
+    private readonly string[] _tags = [];
+    public string[] Tags
+    {
+        get => _tags;
+        init => _tags = value is { Length: > 0 } ? value : [];
+    }
     public string? Uncertainty { get; init; }
     public string? RelatedMemoryId { get; init; }
     public VerificationOutcome? VerificationOutcome { get; init; }
@@ -143,6 +150,7 @@ public static class AgentMemoryFactory
                 _ => throw new ArgumentOutOfRangeException(nameof(submission))
             },
             Evidence = Normalize(submission.Evidence),
+            Tags = MemoryTags.Normalize(submission.Tags),
             Uncertainty = NormalizeOptional(submission.Uncertainty),
             RelatedMemoryId = NormalizeOptional(submission.RelatedMemoryId),
             VerificationOutcome = submission.VerificationOutcome,

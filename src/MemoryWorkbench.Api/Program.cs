@@ -118,12 +118,13 @@ app.MapGet("/api/context", async (
     ProjectContextReader reader,
     CancellationToken cancellationToken) =>
 {
-    if (!TryResolveScopeQuery(httpContext.Request, out var rawScope, out var queryError))
+    if (!ContextLookup.TryParseHttp(httpContext.Request.Query, out var rawScope, out var query, out var limit, out var queryError))
     {
         return Results.BadRequest(new { error = queryError });
     }
 
-    var result = await reader.ReadAsync(rawScope, CompanionAccess.Grant(httpContext), cancellationToken);
+    var result = await reader.ReadAsync(rawScope, null, CompanionAccess.Grant(httpContext), cancellationToken,
+        query, limit, ContextLookup.ReadTags(httpContext.Request.Query));
     if (result.Context is { } context)
         reader.RecordSuccess(context, RetrievalChannel.Rest);
     return result.StatusCode switch

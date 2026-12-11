@@ -16,7 +16,11 @@ public sealed record ProjectKnowledgeContext(
     IReadOnlyList<AgentMemoryRecord> DisputedMemories,
     IReadOnlyList<AgentMemoryRecord> StaleMemories,
     IReadOnlyList<AgentMemoryRecord> SupersededMemories,
-    MemoryScopeKind ScopeKind = MemoryScopeKind.Project);
+    MemoryScopeKind ScopeKind = MemoryScopeKind.Project)
+{
+    public int TotalAvailableCount { get; init; }
+    public bool Truncated { get; init; }
+}
 
 public sealed class ProjectContextComposer
 {
@@ -43,7 +47,9 @@ public sealed class ProjectContextComposer
     public ProjectKnowledgeContext Compose(
         string project,
         IReadOnlyList<KnowledgeCandidate> candidates,
-        IReadOnlyList<AgentMemoryRecord> memories)
+        IReadOnlyList<AgentMemoryRecord> memories,
+        int? limit = null,
+        bool filtered = false)
     {
         var scope = MemoryScope.Parse(project);
 
@@ -84,12 +90,34 @@ public sealed class ProjectContextComposer
             .Where(memory => memory.Lifecycle == MemoryLifecycle.Superseded)
             .Where(memory => IsAgentMemoryClaim(memory.Kind))
             .ToArray();
+        var totalAvailableCount = currentMemories.Length + disputedMemories.Length
+            + staleMemories.Length + supersededMemories.Length;
+        var truncated = limit is { } maximum && totalAvailableCount > maximum;
+        var hadCurrentMemories = currentMemories.Length > 0;
+        if (truncated)
+        {
+            var visibleIds = currentMemories.Concat(disputedMemories).Concat(staleMemories)
+                .Concat(supersededMemories).Select(memory => memory.Id).ToHashSet(StringComparer.Ordinal);
+            var selected = scopedMemories.Where(memory => visibleIds.Contains(memory.Id))
+                .Take(limit!.Value).Select(memory => memory.Id).ToHashSet(StringComparer.Ordinal);
+            currentMemories = currentMemories.Where(memory => selected.Contains(memory.Id)).ToArray();
+            disputedMemories = disputedMemories.Where(memory => selected.Contains(memory.Id)).ToArray();
+            staleMemories = staleMemories.Where(memory => selected.Contains(memory.Id)).ToArray();
+            supersededMemories = supersededMemories.Where(memory => selected.Contains(memory.Id)).ToArray();
+        }
+
         var abstained = findings.Length == 0 && currentMemories.Length == 0;
-        var abstentionReason = abstained
-            ? scope.Kind == MemoryScopeKind.Owner
-                ? "No current reviewed finding or retained agent observation exists for the exact owner/personal scope."
-                : "No current reviewed finding or retained agent observation exists for the exact project scope."
-            : null;
+        string? abstentionReason = null;
+        if (abstained)
+        {
+            abstentionReason = hadCurrentMemories
+                ? "No current retained agent observation is included within the memory limit."
+                : filtered
+                    ? "No current retained agent observation matches the filters in the exact scope."
+                    : scope.Kind == MemoryScopeKind.Owner
+                        ? "No current reviewed finding or retained agent observation exists for the exact owner/personal scope."
+                        : "No current reviewed finding or retained agent observation exists for the exact project scope.";
+        }
         var scopeDescription = scope.Kind == MemoryScopeKind.Owner
             ? $"Exact owner/personal cross-project scope match: {scope.Key}. Only records explicitly stored in this exact owner/personal scope are included; no project scopes or other owner scopes are included."
             : $"Exact source-reported project match: {scope.Key}. No cross-project candidates are included.";
@@ -113,7 +141,11 @@ public sealed class ProjectContextComposer
             disputedMemories,
             staleMemories,
             supersededMemories,
-            scope.Kind);
+            scope.Kind)
+        {
+            TotalAvailableCount = totalAvailableCount,
+            Truncated = truncated
+        };
     }
 
     private static bool IsSuperseded(KnowledgeCandidate candidate, IReadOnlySet<string> acceptedIds)

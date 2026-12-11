@@ -957,6 +957,9 @@
             </label>
 
             <div class="toolbar-row">
+              <label class="input-wrap"><span class="sr-only">Filter tags, separated by commas</span><input id="filter-tags" type="text" class="text-input" placeholder="Tags (comma-separated, all must match)" aria-describedby="filter-tags-help"></label>
+              <span id="filter-tags-help" class="sr-only">Up to five tags. Use letters, numbers, dots, underscores or hyphens; each tag must start with a letter or number and be at most 32 characters.</span>
+              <button type="submit" class="btn btn-tertiary">Apply tags</button>
               <div class="chips" id="lifecycle-chips" role="group" aria-label="Quick status filters">
                 <button type="button" class="chip" data-chip="all" aria-pressed="true">All</button>
                 <button type="button" class="chip" data-chip="Active" aria-pressed="false">Active</button>
@@ -1365,7 +1368,7 @@
         inspectorClosed: false,
         scopeFilterText: '',
         activeChip: 'all',
-        query: { q: '', project: '', scopeKind: '', lifecycle: '', kind: '', verification: '', sort: 'newest' },
+        query: { q: '', project: '', scopeKind: '', lifecycle: '', kind: '', verification: '', sort: 'newest', tags: [] },
         sources: [],
         sourceFilter: 'all',
         selectedArchiveId: null,
@@ -1635,6 +1638,7 @@
         if (state.query.kind) params.set('kind', state.query.kind);
         if (state.query.verification) params.set('verification', state.query.verification);
         if (state.query.sort) params.set('sort', state.query.sort);
+        for (const tag of state.query.tags) params.append('tag', tag);
         params.set('limit', String(pageSize));
         params.set('offset', String(nextOffset));
 
@@ -1759,6 +1763,7 @@
           const scopePill = el('span', 'pill pill-scope', shortScopeName(item.project));
           scopePill.title = item.project;
           pills.append(scopePill);
+          for (const tag of item.tags || []) pills.append(el('span', 'pill pill-scope', tag));
 
           const time = el('span', 'card-time', formatRelative(item.submittedAtUtc));
           time.title = formatExactTime(item.submittedAtUtc);
@@ -1863,6 +1868,7 @@
           el('span', authorityPillClass(item.authority), item.authority),
           el('span', verificationPillClass(item.verification), item.verification)
         );
+        for (const tag of item.tags || []) badgeRow.append(el('span', 'pill pill-scope', tag));
         header.append(idRow, badgeRow, readIndicators(item));
 
         // Body
@@ -2547,7 +2553,9 @@
         openScope(scope) {
           showView('memory-view');
           clearTimeout(searchDebounce);
-          Object.assign(state.query, { q: '', project: scope, scopeKind: '', lifecycle: '', kind: '', verification: '' });
+          Object.assign(state.query, { q: '', project: scope, scopeKind: '', lifecycle: '', kind: '', verification: '', tags: [] });
+          $('#filter-tags').value = '';
+          $('#filter-tags').setCustomValidity('');
           state.activeChip = 'all';
           $('#memory-search').value = '';
           $('#exact-scope-input').value = scope;
@@ -2647,8 +2655,21 @@
         searchDebounce = setTimeout(() => loadMemories(0), 220);
       });
 
+      $('#filter-tags').addEventListener('input', e => e.target.setCustomValidity(''));
+
       $('#memory-filter-form').addEventListener('submit', e => {
         e.preventDefault();
+        const tagInput = $('#filter-tags');
+        const rawTags = tagInput.value.trim() ? tagInput.value.split(',').map(tag => tag.trim().toLowerCase()) : [];
+        const tags = [...new Set(rawTags)];
+        if (tags.length > 5 || tags.some(tag => !/^[a-z0-9][a-z0-9._-]{0,31}$/.test(tag))) {
+          tagInput.setCustomValidity('Enter up to five valid comma-separated tags.');
+          tagInput.reportValidity();
+          return;
+        }
+        tagInput.setCustomValidity('');
+        tagInput.value = tags.join(', ');
+        state.query.tags = tags;
         state.query.q = $('#memory-search').value;
         state.query.project = $('#exact-scope-input').value.trim();
         renderScopes();
@@ -2684,7 +2705,9 @@
 
       $('#reset-filters').onclick = () => {
         state.activeChip = 'all';
-        state.query = { q: '', project: '', scopeKind: '', lifecycle: '', kind: '', verification: '', sort: 'newest' };
+        state.query = { q: '', project: '', scopeKind: '', lifecycle: '', kind: '', verification: '', sort: 'newest', tags: [] };
+        $('#filter-tags').value = '';
+        $('#filter-tags').setCustomValidity('');
         $('#memory-search').value = '';
         $('#exact-scope-input').value = '';
         $('#filter-verification').value = '';

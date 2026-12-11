@@ -133,8 +133,7 @@ public sealed class CompanionAccess
         }
 
         if (context.Request.Path == "/api/context"
-            && (context.Request.Query.Count != 1
-                || context.Request.Query["project"].Count + context.Request.Query["scope"].Count != 1)
+            && !ContextLookup.HasValidQueryKeys(context.Request.Query)
             || (context.Request.Path == "/api/memory/submissions" || mcpRequest) && context.Request.Query.Count != 0)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;

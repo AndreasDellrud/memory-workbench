@@ -77,15 +77,17 @@ Exclude secrets and speculation.
 
 | Tool | Required arguments | Optional arguments |
 | --- | --- | --- |
-| `get_project_context` | `project` | `scopeKind` |
-| `submit_memory_observation` | `submissionId`, `project`, `text`, `submittedBy`, `sourceType`, `sourceId`, `locator` | `uncertainty`, `validUntilUtc`, `scopeKind` |
+| `get_project_context` | `project` | `scopeKind`, `query`, `limit`, `tags` |
+| `submit_memory_observation` | `submissionId`, `project`, `text`, `submittedBy`, `sourceType`, `sourceId`, `locator` | `uncertainty`, `validUntilUtc`, `scopeKind`, `tags` |
 
-Arguments are flat strings, including `validUntilUtc` as a date-time string
+Arguments are flat fields; `tags` is an array and `limit` is an integer. `validUntilUtc` is a date-time string
 with an offset (use UTC, for example `2027-01-15T00:00:00Z`). Required strings
 must be nonblank. Omit unused optional fields. The MCP argument is `project`
 for both kinds of scope. `scope` is an HTTP query alias on relevant REST
 endpoints. Submit evidence through the three flat source fields in the table.
 The server sets the record kind, authority, and verification.
+
+For focused retrieval, `query` accepts 1–200 printable characters, `limit` accepts 1–50, and filter `tags` contains 1–5 values. Every requested tag must match. Search ranks matches within the exact scope and includes a case-insensitive substring fallback for identifiers. Query or tags returns matching memories only; limit alone preserves candidate findings. With a limit but no query, memories are ordered newest first. `totalAvailableCount` counts eligible matching memories across buckets, and `truncated` reports whether the limit omitted memories. Submission tags are optional and may contain 0–5 values. Tags are trimmed, lowercased and deduplicated; normalized values must match `^[a-z0-9][a-z0-9._-]{0,31}$`.
 
 - **Project** uses the exact source-reported or configured project key. Preserve
   case and path spelling. Leave the key as stored, without path resolution,
@@ -107,8 +109,7 @@ The server sets the record kind, authority, and verification.
 
 Read before a decision that depends on prior work, such as selecting a
 workaround or checking an earlier constraint. A successful response with
-`abstained: true` and an `abstentionReason` has no current reviewed finding or
-retained current observation in the exact scope. Historical evidence can still
+`abstained: true` and an `abstentionReason` has no current result for the request. With a query or tags, this means no matching current memory and does not imply the entire scope is empty. Without those filters, it means no current reviewed finding or retained current observation in the exact scope. Historical evidence can still
 be present. Continue using current evidence and identify material gaps. Report
 tool errors or denials as unavailable context. Keep the requested scope.
 

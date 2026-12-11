@@ -207,11 +207,12 @@ current context is absent. An expired superseded claim remains superseded; it
 is not relabeled stale. The query must contain only one `project` or `scope` parameter.
 No fuzzy or cross-scope lookup is performed.
 
+Optional `query` accepts 1–200 printable characters and ranks matching memories within the exact scope, with a case-insensitive substring fallback for identifiers. Optional `limit` accepts 1–50. Filter using 1–5 `tag` values, either repeated (`?project=example&tag=aspire&tag=network`) or comma-separated; all requested tags must match. Tags are trimmed, lowercased and deduplicated, and normalized values must match `^[a-z0-9][a-z0-9._-]{0,31}$`. Query or tags returns matching memories only; limit alone preserves candidate findings. With a limit but no query, memories are ordered newest first. Abstention on a focused request means no matching current memory, not necessarily an empty scope. `totalAvailableCount` counts eligible matching memories across buckets and `truncated` indicates that the limit omitted memories.
+
 The restricted query reads at most 101 candidates and 101 memories before
-checking the combined count. If that count exceeds 100, it returns a bodyless
+checking the combined count. This scope-wide count cap and source/reference authorization are applied before query, tag, or limit filters, so filtering cannot bypass them. If that count exceeds 100, it returns a bodyless
 `413 Content Too Large`. It also returns bodyless `413` if the serialized UTF-8
-JSON response exceeds 256 KiB. The API does not paginate or truncate this
-response.
+JSON response exceeds 256 KiB. The API does not paginate this response. The optional memory limit can truncate the returned memories.
 
 ### `POST /api/memory/submissions`
 
@@ -221,7 +222,7 @@ Accepts a JSON `AgentMemorySubmission` with required fields `SubmissionId`,
 `SourceType`, `SourceId`, and `Locator`. Optional fields are `ScopeKind` (`Project` or `Owner`,
 validated against `Project` when present), `Sha256` on
 evidence, `Uncertainty`, `RelatedMemoryId`, `VerificationOutcome`, and
-`ValidUntilUtc`. Enum values use their string names. The submission scope,
+`ValidUntilUtc`, and `Tags` (0–5 normalized tags). Enum values use their string names. The submission scope,
 caller and evidence source must match the grant. Owner/personal scope submissions
 remain `AgentObservation` / `Unverified` and never establish owner authority,
 inferred preferences, instructions, or permissions. A stable submission ID with
@@ -280,6 +281,8 @@ An existing restricted grant can set `ReadOnlyMcp=true` to expose only
 `get_project_context` at `POST /mcp`. Omission or boolean `false` keeps MCP closed;
 malformed values fail startup. This changes MCP exposure only: existing REST
 submission permissions remain unchanged. Standalone MCP retains its existing tools.
+
+For MCP, `tags` is a JSON array in the tool arguments; REST uses `tag` or `tags` query-string parameters, repeated or comma-separated. The unrestricted `GET /api/memory/search` also accepts `tag` or `tags` query-string parameters, repeated or comma-separated; all normalized tags must match. This search endpoint is not available in restricted mode.
 
 MCP and REST share project/source/reference/count/canonical-byte enforcement. MCP
 also budgets its duplicated text/structured JSON-RPC representation and stateless
