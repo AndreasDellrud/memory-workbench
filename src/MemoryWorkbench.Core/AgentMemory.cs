@@ -122,6 +122,7 @@ public sealed record MemoryHistoryEntry
     public required MemoryLifecycle Lifecycle { get; init; }
     public required MemoryVerification Verification { get; init; }
     public string[]? AddedTags { get; init; }
+    public string[]? OriginalSubmissionTags { get; init; }
     public string? LinkedMemoryId { get; init; }
     public string? LinkedScope { get; init; }
 }

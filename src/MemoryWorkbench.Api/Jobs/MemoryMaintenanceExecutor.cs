@@ -10,7 +10,8 @@ public sealed class MemoryMaintenanceExecutor(
     MemoryMaintenancePlanner planner,
     IVerificationEvidenceReader evidenceReader,
     WorkbenchMetrics metrics,
-    ISemanticCuratorAdvisor? semanticAdvisor = null)
+    ISemanticCuratorAdvisor? semanticAdvisor = null,
+    TimeProvider? timeProvider = null)
 {
     public const int MaximumUnavailableAttemptsPerReport =
         TrustedVerificationPolicy.MaximumUnavailableAttemptsPerReport;
@@ -101,6 +102,7 @@ public sealed class MemoryMaintenanceExecutor(
                 examinations = examined;
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             var run = await repository.RunMaintenanceAsync(
                 command, planner, examinations, cancellationToken, advice.Assessments, advice.TagProposals);
             outcome = MaintenanceOutcome.Returned;
@@ -131,16 +133,13 @@ public sealed class MemoryMaintenanceExecutor(
             throw new ArgumentOutOfRangeException(nameof(command));
 
         var records = await repository.GetForProjectAsync(command.Project, cancellationToken);
-        var scopeTags = records
+        var tagCounts = records
             .Where(record => record.Kind is AgentMemoryKind.Observation or AgentMemoryKind.Correction)
             .Where(record => record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed or MemoryLifecycle.Pending)
             .Where(record => record.ValidUntilUtc is null || record.ValidUntilUtc > command.StartedAtUtc)
-            .OrderBy(record => record.Lifecycle == MemoryLifecycle.Pending)
-            .SelectMany(record => record.Tags)
-            .Distinct(StringComparer.Ordinal)
-            .Take(SemanticCuratorProtocol.MaximumScopeTags)
-            .Order(StringComparer.Ordinal)
-            .ToArray();
+            .SelectMany(record => record.Tags.Distinct(StringComparer.Ordinal))
+            .GroupBy(tag => tag, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
         var activeRecords = Array.Empty<AgentMemoryRecord>();
         AgentMemoryRecord[] candidates;
         if (command.Role == MaintenanceRole.TagBackfill)
@@ -175,8 +174,8 @@ public sealed class MemoryMaintenanceExecutor(
         var proposals = new List<SemanticCuratorTagProposal>();
         // Leave time in the durable worker's 90-second attempt for persistence and verification.
         // A slow sequence of prompts must not discard completed batches on every queue retry.
-        using var adviceDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        adviceDeadline.CancelAfter(TimeSpan.FromSeconds(60));
+        using var adviceDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(60), timeProvider ?? TimeProvider.System);
+        using var adviceCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, adviceDeadline.Token);
         foreach (var batch in candidates.Chunk(SemanticCuratorProtocol.MaximumPendingPerPrompt))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -186,7 +185,10 @@ public sealed class MemoryMaintenanceExecutor(
             SemanticCuratorAdvice advice;
             try
             {
-                advice = await advisor.AdviseAsync(command.Project, command.Role, batch, activeRecords, scopeTags, adviceDeadline.Token);
+                var vocabulary = SemanticCuratorProtocol.SelectScopeVocabulary(
+                    tagCounts.Select(item => new SemanticCuratorTagFrequency(item.Key, item.Value))).ToArray();
+                advice = await advisor.AdviseAsync(
+                    command.Project, command.Role, batch, activeRecords, vocabulary, adviceCancellation.Token);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -203,8 +205,28 @@ public sealed class MemoryMaintenanceExecutor(
 
             var candidateIds = batch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
             if (command.Role == MaintenanceRole.Curator)
+            {
                 assessments.AddRange(advice.Assessments.Where(item => candidateIds.Contains(item.PendingMemoryId)));
-            proposals.AddRange(advice.TagProposals.Where(item => candidateIds.Contains(item.MemoryId)));
+                proposals.AddRange(advice.TagProposals.Where(item => candidateIds.Contains(item.MemoryId)));
+                continue;
+            }
+
+            foreach (var proposal in advice.TagProposals)
+            {
+                // The planner uses the first proposal for each selected record.
+                if (string.IsNullOrWhiteSpace(proposal.MemoryId) || !candidateIds.Remove(proposal.MemoryId)
+                    || proposal.Tags is null || string.IsNullOrWhiteSpace(proposal.AdvisorIdentity)
+                    || string.IsNullOrWhiteSpace(proposal.Rationale))
+                    continue;
+
+                var tags = MemoryTags.NormalizeProposals(proposal.Tags);
+                if (tags.Length == 0)
+                    continue;
+
+                proposals.Add(proposal with { Tags = tags });
+                foreach (var tag in tags)
+                    tagCounts[tag] = tagCounts.GetValueOrDefault(tag) + 1;
+            }
         }
 
         return new(assessments, proposals);

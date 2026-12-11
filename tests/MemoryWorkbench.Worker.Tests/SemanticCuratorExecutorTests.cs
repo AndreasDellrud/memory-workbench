@@ -126,7 +126,7 @@ public sealed class CliSemanticCuratorAdvisorTests
         var proposal = Assert.Single(advice.TagProposals);
         Assert.Equal("p1", proposal.MemoryId);
         Assert.Equal(new[] { "scope-tag" }, proposal.Tags);
-        Assert.Contains("""["scope-tag"]""", File.ReadAllText(fixture.Prompt));
+        Assert.Contains("""["scope-tag (3)"]""", File.ReadAllText(fixture.Prompt));
     }
 
     [Theory]
@@ -225,7 +225,7 @@ public sealed class CliSemanticCuratorAdvisorTests
         public Task<SemanticCuratorAdvice> AdviseOnFirstObservationAsync()
         {
             var (pending, _) = Records();
-            return advisor.AdviseAsync(pending.Project, MaintenanceRole.Curator, [pending], [], ["scope-tag"]);
+            return advisor.AdviseAsync(pending.Project, MaintenanceRole.Curator, [pending], [], [new("scope-tag", 3)]);
         }
 
         public void Dispose() => directory.Delete(recursive: true);
@@ -433,7 +433,7 @@ public sealed partial class MemoryMaintenanceExecutorTests
 
             var initial = Submission("initial");
             var first = (await repository.SubmitAsync(initial, now, CancellationToken.None)).Memory;
-            var firstAdvisor = new StubTagAdvisor((role, candidates, context, vocabulary) =>
+            var firstAdvisor = new StubTagAdvisor((role, candidates, context, vocabulary, _) =>
             {
                 Assert.Equal(MaintenanceRole.Curator, role);
                 Assert.Equal(first.Id, Assert.Single(candidates).Id);
@@ -453,12 +453,12 @@ public sealed partial class MemoryMaintenanceExecutorTests
             var newer = (await repository.SubmitAsync(Submission("newer"), now.AddMinutes(2), CancellationToken.None)).Memory;
             await baseExecutor.RunAsync("tags-activate", scope, MaintenanceRole.Curator, 10, null, CancellationToken.None);
             var pending = (await repository.SubmitAsync(Submission("pending"), now.AddMinutes(3), CancellationToken.None)).Memory;
-            var backfillAdvisor = new StubTagAdvisor(async (role, candidates, context, vocabulary) =>
+            var backfillAdvisor = new StubTagAdvisor(async (role, candidates, context, vocabulary, _) =>
             {
                 Assert.Equal(MaintenanceRole.TagBackfill, role);
                 Assert.Equal(old.Id, Assert.Single(candidates).Id);
                 Assert.Empty(context);
-                Assert.Equal(new[] { "scope-tag" }, vocabulary);
+                Assert.Equal(new[] { new SemanticCuratorTagFrequency("scope-tag", 1) }, vocabulary);
                 await repository.RunMaintenanceAsync(
                     new MemoryMaintenanceCommand("tags-rival", scope, role, 1, now),
                     planner, [], CancellationToken.None,
@@ -491,7 +491,7 @@ public sealed partial class MemoryMaintenanceExecutorTests
                 repository.SubmitAsync(tagged with { Tags = [] }, now, CancellationToken.None));
 
             var brokenBackfill = new MemoryMaintenanceExecutor(repository, planner, reader, metrics,
-                new StubTagAdvisor((_, _, _, _) => throw new InvalidOperationException("Provider unavailable")));
+                new StubTagAdvisor((_, _, _, _, _) => throw new InvalidOperationException("Provider unavailable")));
             var failedAdviceRun = await brokenBackfill.RunAsync(
                 "tags-fail-open", scope, MaintenanceRole.TagBackfill, 1, null, CancellationToken.None);
             Assert.Equal(0, failedAdviceRun.ChangedItems);
@@ -503,9 +503,253 @@ public sealed partial class MemoryMaintenanceExecutorTests
         }
     }
 
+    [WorkerPostgreSqlFact]
+    public async Task Backfill_carries_only_selected_valid_proposals_using_full_per_record_counts()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")!;
+        var schemaName = $"mwb_worker_vocabulary_{Guid.NewGuid():N}";
+        const string scope = "/synthetic/tag-worker";
+        var now = DateTimeOffset.UtcNow;
+
+        try
+        {
+            using var store = OpenStore(connectionString, schemaName);
+            await store.Storage.Database.ApplyAllConfiguredChangesToDatabaseAsync();
+
+            AgentMemoryRecord Observation(string id, DateTimeOffset submittedAt, params string[] tags) =>
+                AgentMemoryFactory.Create(new AgentMemorySubmission
+                {
+                    SubmissionId = id,
+                    Project = scope,
+                    Text = $"Different observation {id}.",
+                    SubmittedBy = "agent",
+                    Kind = AgentMemoryKind.Observation,
+                    Evidence = new MemoryEvidence { SourceType = "synthetic", SourceId = id, Locator = "turn/1" }
+                }, submittedAt) with { Lifecycle = MemoryLifecycle.Active, Tags = tags };
+
+            var frequencySeeds = Enumerable.Range(0, SemanticCuratorProtocol.MaximumScopeTags)
+                .SelectMany(index => new[]
+                {
+                    Observation($"tag-{index}-a", now, $"tag-{index:D3}", $"tag-{index:D3}"),
+                    Observation($"tag-{index}-b", now, $"tag-{index:D3}")
+                }).ToArray();
+            var hiddenTag = Observation("hidden-tag", now, "zz-hidden");
+            var foreign = Observation("foreign", now, "zz-hidden") with { Project = "/synthetic/other" };
+            var expired = Observation("expired", now, "zz-hidden") with { ValidUntilUtc = now.AddSeconds(-1) };
+            var candidates = Enumerable.Range(0, SemanticCuratorProtocol.MaximumPendingPerPrompt + 2)
+                .Select(index => Observation($"candidate-{index}", now.AddSeconds(index))).ToArray();
+            await using (var seed = store.LightweightSession())
+            {
+                seed.Insert(frequencySeeds);
+                seed.Insert(hiddenTag, foreign, expired);
+                seed.Insert(candidates);
+                await seed.SaveChangesAsync();
+            }
+
+            var calls = new List<(string[] Ids, IReadOnlyList<SemanticCuratorTagFrequency> Vocabulary)>();
+            var advisor = new StubTagAdvisor((_, batch, _, vocabulary, _) =>
+            {
+                calls.Add((batch.Select(record => record.Id).ToArray(), vocabulary));
+                var proposals = calls.Count == 1
+                    ? new SemanticCuratorTagProposal[]
+                    {
+                        new(candidates[0].Id, [" ZZ-Hidden ", "zz-hidden", "bad tag"], "Valid.", "test"),
+                        new(candidates[0].Id, ["ignored-duplicate"], "Duplicate.", "test"),
+                        new(candidates[1].Id, ["zz-hidden"], "Valid.", "test"),
+                        new(candidates[2].Id, ["zz-hidden"], " ", "test"),
+                        new(candidates[2].Id, ["ignored-later"], "Duplicate.", "test"),
+                        new(candidates[3].Id, ["zz-hidden"], "Missing identity.", " "),
+                        new(candidates[4].Id, ["bad tag"], "Invalid slug.", "test"),
+                        new(candidates[12].Id, ["zz-hidden"], "Outside this batch.", "test"),
+                        new(candidates[13].Id, ["zz-hidden"], "Outside run budget.", "test"),
+                        new(hiddenTag.Id, ["zz-hidden"], "Already tagged.", "test")
+                    }
+                    : [];
+                return Task.FromResult(new SemanticCuratorAdvice([], proposals));
+            });
+
+            var repository = new AgentMemoryRepository(store);
+            using var metricsServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
+            var executor = new MemoryMaintenanceExecutor(repository, new MemoryMaintenancePlanner(),
+                new AuthorizedSyntheticVerificationEvidenceReader(),
+                new WorkbenchMetrics(metricsServices.GetRequiredService<IMeterFactory>()), advisor);
+            var run = await executor.RunAsync("tags-frequency", scope, MaintenanceRole.TagBackfill,
+                candidates.Length - 1, null, CancellationToken.None);
+
+            Assert.Equal(2, calls.Count);
+            Assert.Equal(candidates.Take(12).Select(record => record.Id), calls[0].Ids);
+            Assert.Equal(candidates[12].Id, Assert.Single(calls[1].Ids));
+            Assert.Equal(SemanticCuratorProtocol.MaximumScopeTags, calls[0].Vocabulary.Count);
+            Assert.All(calls[0].Vocabulary, entry => Assert.Equal(2, entry.RecordCount));
+            Assert.Equal(new SemanticCuratorTagFrequency("tag-127", 2), calls[0].Vocabulary[^1]);
+            Assert.Equal(new SemanticCuratorTagFrequency("zz-hidden", 3), calls[1].Vocabulary[0]);
+            Assert.Equal(calls[0].Vocabulary.Take(127), calls[1].Vocabulary.Skip(1));
+            Assert.Equal(2, run.ChangedItems);
+            foreach (var candidate in candidates.Take(2))
+                Assert.Equal(new[] { "zz-hidden" }, (await repository.GetAsync(candidate.Id, CancellationToken.None))!.Tags);
+            foreach (var candidate in candidates.Skip(2))
+                Assert.Empty((await repository.GetAsync(candidate.Id, CancellationToken.None))!.Tags);
+        }
+        finally
+        {
+            await DropSchemaAsync(connectionString, schemaName);
+        }
+    }
+
+    [WorkerPostgreSqlFact]
+    public Task Backfill_persists_first_chunk_when_shared_deadline_expires_in_second_chunk() =>
+        RunInterruptedBackfillAsync(cancelExternally: false);
+
+    [WorkerPostgreSqlFact]
+    public Task Backfill_propagates_external_cancellation_without_persisting() =>
+        RunInterruptedBackfillAsync(cancelExternally: true);
+
+    private static async Task RunInterruptedBackfillAsync(bool cancelExternally)
+    {
+        var connectionString = Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")!;
+        var schemaName = $"mwb_worker_deadline_{Guid.NewGuid():N}";
+        const string scope = "/synthetic/backfill-deadline";
+        const string runId = "tags-interrupted";
+        const int chunkSize = SemanticCuratorProtocol.MaximumPendingPerPrompt;
+        var now = DateTimeOffset.UtcNow;
+
+        try
+        {
+            using var store = OpenStore(connectionString, schemaName);
+            await store.Storage.Database.ApplyAllConfiguredChangesToDatabaseAsync();
+            var candidates = Enumerable.Range(0, 2 * chunkSize + 1)
+                .Select(index => AgentMemoryFactory.Create(new AgentMemorySubmission
+                {
+                    SubmissionId = $"candidate-{index}",
+                    Project = scope,
+                    Text = $"Different observation {index}.",
+                    SubmittedBy = "agent",
+                    Kind = AgentMemoryKind.Observation,
+                    Evidence = new MemoryEvidence { SourceType = "synthetic", SourceId = $"candidate-{index}", Locator = "turn/1" }
+                }, now.AddMinutes(-1).AddSeconds(index)) with { Lifecycle = MemoryLifecycle.Active })
+                .ToArray();
+            await using (var seed = store.LightweightSession())
+            {
+                seed.Insert(candidates);
+                await seed.SaveChangesAsync();
+            }
+
+            var clock = new ManualTimeProvider();
+            using var callerCancellation = new CancellationTokenSource();
+            var calls = new List<string[]>();
+            var secondChunkToken = CancellationToken.None;
+            var advisor = new StubTagAdvisor((_, batch, _, _, token) =>
+            {
+                calls.Add(batch.Select(record => record.Id).ToArray());
+                if (calls.Count == 1)
+                    clock.Advance(TimeSpan.FromSeconds(40));
+                else if (calls.Count == 2)
+                {
+                    secondChunkToken = token;
+                    if (cancelExternally)
+                        callerCancellation.Cancel();
+                    else
+                        clock.Advance(TimeSpan.FromSeconds(20));
+                }
+
+                token.ThrowIfCancellationRequested();
+                return Task.FromResult(new SemanticCuratorAdvice([], batch.Select(record =>
+                    new SemanticCuratorTagProposal(record.Id, ["deadline-test"], "Valid.", "test")).ToArray()));
+            });
+
+            var repository = new AgentMemoryRepository(store);
+            using var metricsServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
+            var executor = new MemoryMaintenanceExecutor(repository, new MemoryMaintenancePlanner(),
+                new AuthorizedSyntheticVerificationEvidenceReader(),
+                new WorkbenchMetrics(metricsServices.GetRequiredService<IMeterFactory>()), advisor, clock);
+            Task<MemoryMaintenanceRun> RunAsync() => executor.RunAsync(runId, scope, MaintenanceRole.TagBackfill,
+                candidates.Length, null, callerCancellation.Token);
+
+            if (cancelExternally)
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(RunAsync);
+                Assert.Null(await repository.GetMaintenanceRunAsync(runId, CancellationToken.None));
+            }
+            else
+            {
+                var run = await RunAsync();
+                Assert.Equal(chunkSize, run.ChangedItems);
+                var persistedRun = await repository.GetMaintenanceRunAsync(runId, CancellationToken.None);
+                Assert.NotNull(persistedRun);
+                Assert.Equal(chunkSize, persistedRun.ChangedItems);
+            }
+
+            Assert.Equal(2, calls.Count);
+            Assert.True(secondChunkToken.IsCancellationRequested);
+            Assert.Equal(candidates.Take(chunkSize).Select(record => record.Id), calls[0]);
+            Assert.Equal(candidates.Skip(chunkSize).Take(chunkSize).Select(record => record.Id), calls[1]);
+            var taggedCount = cancelExternally ? 0 : chunkSize;
+            foreach (var candidate in candidates.Take(taggedCount))
+                Assert.Equal(new[] { "deadline-test" }, (await repository.GetAsync(candidate.Id, CancellationToken.None))!.Tags);
+            foreach (var candidate in candidates.Skip(taggedCount))
+            {
+                Assert.Empty((await repository.GetAsync(candidate.Id, CancellationToken.None))!.Tags);
+                Assert.Empty(await repository.GetHistoryAsync(candidate.Id, CancellationToken.None));
+            }
+        }
+        finally
+        {
+            await DropSchemaAsync(connectionString, schemaName);
+        }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private readonly List<OneShotTimer> timers = [];
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            if (period != Timeout.InfiniteTimeSpan)
+                throw new NotSupportedException("The test clock supports one-shot timers only.");
+
+            var timer = new OneShotTimer(callback, state, dueTime);
+            timers.Add(timer);
+            return timer;
+        }
+
+        public void Advance(TimeSpan elapsed)
+        {
+            foreach (var timer in timers)
+                timer.Advance(elapsed);
+        }
+
+        private sealed class OneShotTimer(TimerCallback callback, object? state, TimeSpan remaining) : ITimer
+        {
+            private bool disposed;
+
+            public void Advance(TimeSpan elapsed)
+            {
+                if (disposed || remaining == Timeout.InfiniteTimeSpan)
+                    return;
+
+                remaining -= elapsed;
+                if (remaining > TimeSpan.Zero)
+                    return;
+
+                remaining = Timeout.InfiniteTimeSpan;
+                callback(state);
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+
+            public void Dispose() => disposed = true;
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
     private sealed class StubTagAdvisor(
         Func<MaintenanceRole, IReadOnlyList<AgentMemoryRecord>, IReadOnlyList<AgentMemoryRecord>,
-            IReadOnlyList<string>, Task<SemanticCuratorAdvice>> handler) : ISemanticCuratorAdvisor
+            IReadOnlyList<SemanticCuratorTagFrequency>, CancellationToken, Task<SemanticCuratorAdvice>> handler) : ISemanticCuratorAdvisor
     {
         public Task<IReadOnlyList<SemanticCuratorAssessment>> AdviseAsync(
             string scopeKey,
@@ -519,9 +763,9 @@ public sealed partial class MemoryMaintenanceExecutorTests
             MaintenanceRole role,
             IReadOnlyList<AgentMemoryRecord> candidates,
             IReadOnlyList<AgentMemoryRecord> activeRecords,
-            IReadOnlyList<string> scopeTags,
+            IReadOnlyList<SemanticCuratorTagFrequency> scopeTags,
             CancellationToken cancellationToken = default) =>
-            handler(role, candidates, activeRecords, scopeTags);
+            handler(role, candidates, activeRecords, scopeTags, cancellationToken);
     }
 
     private sealed class StubSemanticCuratorAdvisor(

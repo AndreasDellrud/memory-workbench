@@ -25,6 +25,23 @@ internal static class MemoryScopeManagementEndpoints
             }
         }).AddEndpointFilter(ValidateLocalOperatorAsync);
 
+        app.MapPost("/api/memory/tags/merge", async (
+            TagMergeRequest request,
+            AgentMemoryRepository repository,
+            CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                var merge = new MemoryTagMerge(request.Scope, request.SourceTag, request.TargetTag, request.Reason);
+                var updatedCount = await repository.MergeTagsAsync(merge, DateTimeOffset.UtcNow, cancellationToken);
+                return Results.Ok(new { updatedCount });
+            }
+            catch (ArgumentException exception)
+            {
+                return Results.BadRequest(new { error = exception.Message });
+            }
+        }).AddEndpointFilter(ValidateLocalOperatorAsync);
+
         var group = app.MapGroup("/api/memory/{memoryId}").AddEndpointFilter(ValidateLocalOperatorAsync);
         group.MapPost("/move", (string memoryId, MoveRequest request, AgentMemoryRepository repository,
             CancellationToken cancellationToken) => ApplyAsync(
@@ -126,6 +143,8 @@ internal static class MemoryScopeManagementEndpoints
     }
 
     private sealed record TagBackfillRequest(string Scope, int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);
+
+    private sealed record TagMergeRequest(string? Scope, string? SourceTag, string? TargetTag, string? Reason);
 
     private sealed record MoveRequest(
         string? SourceScope, string? SourceScopeKind,

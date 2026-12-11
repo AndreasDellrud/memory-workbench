@@ -370,6 +370,7 @@
     .scope-maintenance form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
     .scope-maintenance label { display: flex; flex-direction: column; gap: 4px; }
     .scope-maintenance input { width: 100px; }
+    .scope-maintenance .tag-merge-input { width: 180px; }
     .scope-maintenance p { margin: 6px 0; font-size: 12px; color: var(--text-muted); }
     .stream-meta {
       display: flex;
@@ -1024,6 +1025,20 @@
             </form>
             <p>Request tag suggestions for up to this many untagged Active or Disputed observations in the selected exact scope. Owner corrections are skipped. Existing tags are preserved.</p>
             <p id="tag-backfill-status" role="status" aria-live="polite"></p>
+            <form id="tag-merge-form">
+              <label class="field-label" for="tag-merge-source">Source tag
+                <input id="tag-merge-source" class="text-input tag-merge-input" type="text" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" title="Enter a tag of 1–32 letters, digits, dots, underscores or hyphens, beginning with a letter or digit." required>
+              </label>
+              <label class="field-label" for="tag-merge-target">Target tag
+                <input id="tag-merge-target" class="text-input tag-merge-input" type="text" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" title="Enter a tag of 1–32 letters, digits, dots, underscores or hyphens, beginning with a letter or digit." required>
+              </label>
+              <label class="field-label" for="tag-merge-reason">Reason (optional)
+                <input id="tag-merge-reason" class="text-input tag-merge-input" type="text" maxlength="1000">
+              </label>
+              <button id="tag-merge-submit" class="btn" type="submit">Merge or rename tag</button>
+            </form>
+            <p>Replace the source tag with the target on Active or Disputed records in this exact scope. Each change is audited. Owner corrections are skipped.</p>
+            <p id="tag-merge-status" role="status" aria-live="polite"></p>
           </section>
 
           <div id="memory-list" class="stream-body" aria-label="Memory records"></div>
@@ -1398,6 +1413,7 @@
       let sourcesCtrl = null;
       let searchDebounce = null;
       let maintenanceScope = '';
+      let maintenanceScopeVersion = 0;
 
       async function request(url, options) {
         const res = await fetch(url, options);
@@ -1641,7 +1657,7 @@
         }
       }
 
-      async function loadMemories(nextOffset, focusList = false) {
+      async function loadMemories(nextOffset, focusList = false, refreshInspector = false) {
         memoryCtrl?.abort();
         const ctrl = new AbortController();
         memoryCtrl = ctrl;
@@ -1663,7 +1679,10 @@
         $('#scope-maintenance').hidden = !state.query.project;
         if (maintenanceScope !== state.query.project) {
           maintenanceScope = state.query.project;
+          maintenanceScopeVersion++;
           $('#tag-backfill-status').textContent = '';
+          $('#tag-merge-form').reset();
+          $('#tag-merge-status').textContent = '';
         }
         $('#memory-status').textContent = 'Loading records…';
         $('#memory-pager').hidden = true;
@@ -1674,7 +1693,7 @@
 
           if (page.items.length === 0 && nextOffset > 0 && page.totalCount > 0) {
             const lastOffset = Math.max(0, Math.floor((page.totalCount - 1) / pageSize) * pageSize);
-            loadMemories(Math.min(nextOffset - pageSize, lastOffset), focusList);
+            loadMemories(Math.min(nextOffset - pageSize, lastOffset), focusList, refreshInspector);
             return;
           }
 
@@ -1695,7 +1714,10 @@
 
           if (!state.inspectorClosed) {
             const selected = page.items.find(m => m.id === state.selectedMemoryId);
-            if (selected) {
+            if (selected && refreshInspector) {
+              state.selectedMemory = selected;
+              renderInspector(selected);
+            } else if (selected) {
               $('#memory-inspector .read-stats')?.replaceWith(readIndicators(selected));
             } else if (page.items.length > 0) {
               selectMemory(page.items[0]);
@@ -2629,6 +2651,38 @@
       $('#scope-filter').addEventListener('input', e => {
         state.scopeFilterText = e.target.value;
         renderScopes();
+      });
+
+      $('#tag-merge-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const scope = state.query.project;
+        const version = maintenanceScopeVersion;
+        if (!scope || !e.currentTarget.reportValidity()) return;
+        const sourceTag = $('#tag-merge-source').value;
+        const targetTag = $('#tag-merge-target').value;
+        const reason = $('#tag-merge-reason').value.trim();
+        const button = $('#tag-merge-submit');
+        const status = $('#tag-merge-status');
+        button.disabled = true;
+        status.textContent = 'Merging tags…';
+        try {
+          const { token } = await request('/api/antiforgery');
+          if (maintenanceScopeVersion !== version) return;
+          const result = await request('/api/memory/tags/merge', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
+            body: JSON.stringify({ scope, sourceTag, targetTag, ...(reason ? { reason } : {}) })
+          });
+          if (maintenanceScopeVersion === version) {
+            status.textContent = `Updated ${result.updatedCount} ${result.updatedCount === 1 ? 'record' : 'records'} in ${scope}.`;
+            loadOverview();
+            loadMemories(state.offset, false, result.updatedCount > 0);
+          }
+        } catch (err) {
+          if (maintenanceScopeVersion === version) status.textContent = `Tag merge failed: ${err.message}`;
+        } finally {
+          button.disabled = false;
+        }
       });
 
       $('#tag-backfill-form').addEventListener('submit', async e => {

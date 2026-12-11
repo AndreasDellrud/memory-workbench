@@ -24,6 +24,8 @@ public sealed record SemanticCuratorTagProposal(
     string Rationale,
     string AdvisorIdentity);
 
+public sealed record SemanticCuratorTagFrequency(string Tag, int RecordCount);
+
 public sealed record SemanticCuratorAdvice(
     IReadOnlyList<SemanticCuratorAssessment> Assessments,
     IReadOnlyList<SemanticCuratorTagProposal> TagProposals)
@@ -48,7 +50,7 @@ public interface ISemanticCuratorAdvisor
         MaintenanceRole role,
         IReadOnlyList<AgentMemoryRecord> candidates,
         IReadOnlyList<AgentMemoryRecord> activeRecords,
-        IReadOnlyList<string> scopeTags,
+        IReadOnlyList<SemanticCuratorTagFrequency> scopeTags,
         CancellationToken cancellationToken = default) =>
         role == MaintenanceRole.Curator && activeRecords.Count > 0
             ? new(await AdviseAsync(scopeKey, candidates, activeRecords, cancellationToken), [])
@@ -117,19 +119,28 @@ public static class SemanticCuratorProtocol
         }
         """;
 
+    public static IEnumerable<SemanticCuratorTagFrequency> SelectScopeVocabulary(
+        IEnumerable<SemanticCuratorTagFrequency> frequencies) =>
+        frequencies.OrderByDescending(item => item.RecordCount)
+            .ThenBy(item => item.Tag, StringComparer.Ordinal)
+            .Take(MaximumScopeTags);
+
     public static string BuildPrompt(
         string scopeKey,
         IReadOnlyList<AgentMemoryRecord> pendingRecords,
         IReadOnlyList<AgentMemoryRecord> activeRecords,
-        IReadOnlyList<string>? scopeTags = null,
+        IReadOnlyList<SemanticCuratorTagFrequency>? scopeTags = null,
         MaintenanceRole role = MaintenanceRole.Curator)
     {
         var sb = new StringBuilder();
         sb.AppendLine("You are the Memory Workbench Semantic Curator advisor.");
         sb.AppendLine("""Return JSON only with arrays "assessments" and "tagProposals". Each tag proposal has "memoryId", "tags", and "rationale".""");
-        sb.AppendLine("Propose up to five lowercase slugs for candidates marked tagEligible=True. Reuse existing scope tags where relevant. Omit proposals when unsure.");
+        sb.AppendLine("For candidates marked tagEligible=True, aim for 2-3 high-signal lowercase slugs. Use fewer when appropriate, never exceed five, and omit proposals when unsure.");
+        sb.AppendLine("Strongly prefer relevant, established high-frequency scope tags over inventing synonyms.");
         sb.AppendLine("Tags are 1 to 32 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit.");
-        sb.AppendLine($"Existing scope tags: {JsonSerializer.Serialize((scopeTags ?? []).Take(MaximumScopeTags))}");
+        var vocabulary = SelectScopeVocabulary(scopeTags ?? [])
+            .Select(item => FormattableString.Invariant($"{item.Tag} ({item.RecordCount})"));
+        sb.AppendLine($"Existing scope tags (record counts): {JsonSerializer.Serialize(vocabulary)}");
         if (role == MaintenanceRole.TagBackfill)
         {
             sb.AppendLine($"Propose tags for the active/disputed observations in exact scope '{scopeKey}'. Return an empty assessments array.");

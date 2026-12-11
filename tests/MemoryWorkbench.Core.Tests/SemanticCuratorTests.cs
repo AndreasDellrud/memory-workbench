@@ -1,3 +1,4 @@
+using System.Text.Json;
 using MemoryWorkbench.Core;
 using Xunit;
 
@@ -7,6 +8,26 @@ public sealed class SemanticCuratorTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 3, 10, 0, 0, TimeSpan.Zero);
     private readonly MemoryMaintenancePlanner _planner = new();
+
+    [Fact]
+    public void Prompt_ranks_tag_frequencies_before_truncating_the_vocabulary()
+    {
+        var frequencies = Enumerable.Range(0, SemanticCuratorProtocol.MaximumScopeTags)
+            .Reverse()
+            .Select(index => new SemanticCuratorTagFrequency($"tag-{index:D3}", 1))
+            .Append(new("postgresql", 2))
+            .Append(new("rest-api", 5))
+            .ToArray();
+
+        var prompt = SemanticCuratorProtocol.BuildPrompt("project", [], [], frequencies);
+        var vocabulary = Assert.Single(prompt.Split('\n'), line => line.StartsWith("Existing scope tags", StringComparison.Ordinal));
+        var entries = JsonSerializer.Deserialize<string[]>(vocabulary[vocabulary.IndexOf('[')..])!;
+        Assert.Equal(SemanticCuratorProtocol.MaximumScopeTags, entries.Length);
+        Assert.Equal(new[] { "rest-api (5)", "postgresql (2)", "tag-000 (1)" }, entries.Take(3));
+        Assert.Equal("tag-125 (1)", entries[^1]);
+        Assert.Contains("2-3 high-signal", prompt);
+        Assert.Contains("Strongly prefer relevant, established high-frequency scope tags", prompt);
+    }
 
     [Fact]
     public void Semantic_duplicate_marks_pending_observation_duplicate_of_retained_target()

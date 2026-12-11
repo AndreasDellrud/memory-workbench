@@ -102,7 +102,7 @@ public sealed class CliSemanticCuratorAdvisor(
         MaintenanceRole role,
         IReadOnlyList<AgentMemoryRecord> candidates,
         IReadOnlyList<AgentMemoryRecord> activeRecords,
-        IReadOnlyList<string> scopeTags,
+        IReadOnlyList<SemanticCuratorTagFrequency> scopeTags,
         CancellationToken cancellationToken = default)
     {
         if (!selection.Active || candidates.Count == 0 || role is not (MaintenanceRole.Curator or MaintenanceRole.TagBackfill))

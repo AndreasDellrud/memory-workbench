@@ -88,11 +88,18 @@ Restricted companion grants cannot call the inspection endpoints.
 
 During ordinary curation the semantic advisor can propose tags for untagged
 Pending observations, including the first observation in a scope. Its prompt
-includes up to 128 existing scope tags for reuse, prioritizing current observations
-and corrections over pending ones. The planner applies up to five distinct
+includes up to 128 existing scope tags for reuse, ranked by record frequency. The
+planner applies up to five distinct
 valid slugs and records the advisor, added tags and rationale in the observation
 history. Existing tags and owner corrections are preserved. When the advisor is
 disabled or fails, deterministic curation proceeds without its suggestions.
+
+Tag frequency counts cover unexpired Active, Disputed and Pending observations
+and corrections in the exact scope, counting each tag once per record. During
+backfill, valid proposals from earlier batches carry over into later batches'
+vocabulary counts. The advisor aims for two or three relevant tags per
+observation; five is the maximum, not a quota. Optional tag suggestions for
+operators are deferred.
 
 To tag current, unexpired Active or Disputed observations, select an exact scope in the
 local UI and choose **Backfill tags**. The limit is 1–1,000 observations
@@ -104,6 +111,14 @@ The equivalent operator request is `POST /api/memory/tag-backfill` with JSON
 actions, it requires loopback access and the antiforgery cookie and request token.
 A `202 Accepted` response contains the queued `runId`. Find its result in
 `GET /api/memory-maintenance/runs?scope=personal`.
+
+To consolidate or rename tags, select an exact scope and use **Merge or rename
+tag**. `POST /api/memory/tags/merge` accepts JSON such as
+`{ "scope": "personal", "sourceTag": "old-tag", "targetTag": "new-tag", "reason": "Consolidate names" }`;
+`reason` is optional. The response's `updatedCount` reports how many records
+changed. Each changed record gets a history entry. The merge applies to Active or Disputed records in
+the exact scope and skips OwnerCorrections. It requires loopback access and the
+antiforgery cookie and request token, like backfill.
 
 The local UI can move an active, unexpired observation to another exact scope or
 retire an observation with an audit reason. `POST /api/memory/{memoryId}/move`

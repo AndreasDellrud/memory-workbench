@@ -18,15 +18,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         var existing = await session.LoadAsync<AgentMemoryRecord>(memory.Id, cancellationToken);
         if (existing is not null)
         {
-            var originalTags = existing.Tags;
-            if (existing.Tags.Length > 0)
-            {
-                // A tag addition is only possible on a previously untagged record.
-                var hasTagAddition = await session.Query<MemoryHistoryEntry>()
-                    .AnyAsync(entry => entry.MemoryId == existing.Id && entry.AddedTags != null, cancellationToken);
-                if (hasTagAddition)
-                    originalTags = [];
-            }
+            var originalTags = await GetOriginalSubmissionTagsAsync(session, existing, cancellationToken);
 
             if (!SameSubmission(existing, memory, originalTags))
             {
@@ -288,6 +280,62 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         }
 
         throw new InvalidOperationException("The bounded maintenance retry loop ended unexpectedly.", lastConflict);
+    }
+
+    public async Task<int> MergeTagsAsync(MemoryTagMerge merge, DateTimeOffset atUtc, CancellationToken cancellationToken)
+    {
+        // Share the write lock with submission, maintenance, scope changes, and owner corrections.
+        await using var session = store.IdentitySession();
+        await AcceptedWorkRepository.BeginCaptureAsync(session, cancellationToken);
+        var scope = merge.Scope.Key;
+        var sourceTag = merge.SourceTag;
+        var records = await session.Query<AgentMemoryRecord>()
+            .Where(record => record.Project == scope
+                && (record.Lifecycle == MemoryLifecycle.Active || record.Lifecycle == MemoryLifecycle.Disputed)
+                && record.Authority != MemoryAuthority.OwnerCorrection
+                && record.Tags.Contains(sourceTag))
+            .ToListAsync(cancellationToken);
+        if (records.Count == 0)
+            return 0;
+
+        var matchedIds = records.Select(record => record.Id).ToArray();
+        var tagChanges = await session.Query<MemoryHistoryEntry>()
+            .Where(entry => matchedIds.Contains(entry.MemoryId)
+                && (entry.OriginalSubmissionTags != null || entry.AddedTags != null))
+            .Select(entry => new { entry.MemoryId, entry.OriginalSubmissionTags })
+            .ToListAsync(cancellationToken);
+        var originalTagsById = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        // Backfill establishes an empty baseline. Every later merge records the same baseline.
+        foreach (var tagChange in tagChanges)
+            originalTagsById.TryAdd(tagChange.MemoryId, tagChange.OriginalSubmissionTags ?? []);
+
+        var operationId = Guid.NewGuid().ToString("N");
+        foreach (var record in records)
+        {
+            var updated = record with { Tags = merge.ReplaceTag(record.Tags) };
+            session.Update(updated);
+            session.Insert(History($"{record.Id}:tag-merge:{operationId}", updated, null,
+                "local-operator", "MergedTags", merge.AuditReason, atUtc) with
+            {
+                OriginalSubmissionTags = originalTagsById.GetValueOrDefault(record.Id, record.Tags)
+            });
+        }
+
+        await session.SaveChangesAsync(cancellationToken);
+        return records.Count;
+    }
+
+    private static async Task<string[]> GetOriginalSubmissionTagsAsync(
+        IQuerySession session, AgentMemoryRecord record, CancellationToken cancellationToken)
+    {
+        if (record.Tags.Length == 0)
+            return [];
+
+        var tagChange = await session.Query<MemoryHistoryEntry>()
+            .FirstOrDefaultAsync(entry => entry.MemoryId == record.Id
+                && (entry.OriginalSubmissionTags != null || entry.AddedTags != null), cancellationToken);
+        // Backfill adds tags only to untagged records. All subsequent merges preserve that baseline.
+        return tagChange is null ? record.Tags : tagChange.OriginalSubmissionTags ?? [];
     }
 
     public async Task<MemoryHistoryEntry> ChangeScopeAsync(

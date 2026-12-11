@@ -195,7 +195,7 @@ public sealed partial class CompanionAccessTests
 
         public Task<SemanticCuratorAdvice> AdviseAsync(
             string scopeKey, MaintenanceRole role, IReadOnlyList<AgentMemoryRecord> candidates,
-            IReadOnlyList<AgentMemoryRecord> activeRecords, IReadOnlyList<string> scopeTags,
+            IReadOnlyList<AgentMemoryRecord> activeRecords, IReadOnlyList<SemanticCuratorTagFrequency> scopeTags,
             CancellationToken cancellationToken = default) =>
             Task.FromResult(new SemanticCuratorAdvice([], memoryIds.Select(id =>
                 new SemanticCuratorTagProposal(id, ["Database", "database"], "Synthetic tag proposal.", "test-advisor"))
