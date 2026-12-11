@@ -56,7 +56,11 @@ public sealed partial class MemoryInspection(IDocumentStore store, NpgsqlDataSou
             or ((d.data ->> 'Project') ~ ? and (d.data ->> 'Project') not in (?, ?)))
         """;
 
-    public async Task<MemoryScopeSummary[]> GetScopesAsync(CancellationToken cancellationToken)
+    public async Task<MemoryScopeSummary[]> GetScopesAsync(CancellationToken cancellationToken) =>
+        (await GetScopeDataAsync(cancellationToken)).Summaries;
+
+    private async Task<(MemoryScopeSummary[] Summaries, Dictionary<string, RetrievalStatistics> Reads)> GetScopeDataAsync(
+        CancellationToken cancellationToken)
     {
         await using var session = store.QuerySession();
         var rows = await session.Query<AgentMemoryRecord>()
@@ -76,7 +80,7 @@ public sealed partial class MemoryInspection(IDocumentStore store, NpgsqlDataSou
             .ToDictionary(stats => stats.Scope!, StringComparer.Ordinal);
         var lifecycleByScope = rows.ToLookup(row => row.Project, StringComparer.Ordinal);
 
-        return lifecycleByScope.Select(group => group.Key).Union(reads.Keys, StringComparer.Ordinal).Select(scope =>
+        var summaries = lifecycleByScope.Select(group => group.Key).Union(reads.Keys, StringComparer.Ordinal).Select(scope =>
         {
             var group = lifecycleByScope[scope];
             var counts = group.ToDictionary(row => row.Lifecycle, row => row.Count);
@@ -93,6 +97,7 @@ public sealed partial class MemoryInspection(IDocumentStore store, NpgsqlDataSou
         }).OrderByDescending(scope => scope.LatestSubmittedAtUtc)
             .ThenBy(scope => scope.Project, StringComparer.Ordinal)
             .ToArray();
+        return (summaries, reads);
     }
 
     public async Task<IReadOnlyDictionary<string, RetrievalStatistics>> GetMemoryStatisticsAsync(

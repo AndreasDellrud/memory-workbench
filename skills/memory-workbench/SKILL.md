@@ -7,7 +7,9 @@ description: Retrieve exact-scope Memory Workbench context when prior evidence c
 
 ## Choose one scope
 
-Pass the exact configured or source-reported key as `project` on both MCP tools. Use `scopeKind: "Project"` for repository or working-directory knowledge. Preserve spelling, case, and the full key, including any path separators. Use `scopeKind: "Owner"` only when the task explicitly calls for authorized cross-project memory in a named scope.
+Pass the exact configured or source-reported canonical scope name, including
+the value of `AGENTOS_MEMORY_SCOPE` when it supplies that key, as `project` on
+both MCP tools. Do not substitute a raw checkout path for the canonical key. Use `scopeKind: "Project"` for repository or working-directory knowledge. Preserve spelling, case, and the full key, including any path separators. Use `scopeKind: "Owner"` only when the task explicitly calls for authorized cross-project memory in a named scope.
 
 Owner keys are exactly `personal` or `owner:<exact-owner-id>`. The prefix is lowercase. The ID is case-sensitive, has 1–128 ASCII letters, digits, dots, underscores, or hyphens, and cannot be `.` or `..`. Send keys without surrounding whitespace. Never guess a key, merge scopes, or fall back from a project to Owner memory.
 
@@ -28,3 +30,10 @@ Use `submit_memory_observation` when writes are authorized, the tool is availabl
 Supply the required flat fields `submissionId`, `project`, `text`, `submittedBy`, `sourceType`, `sourceId`, and `locator`. Use a stable source identity and a locator another authorized reader can use to find the evidence. Identify the submitting agent or session in `submittedBy`. Preserve limitations in optional `uncertainty` and use optional `validUntilUtc` for time-sensitive observations. Both tools accept optional `scopeKind` as an exact assertion. Optional submission `tags` may contain 0–5 values. Tags are trimmed, lowercased, and deduplicated; each normalized tag must match `^[a-z0-9][a-z0-9._-]{0,31}$`.
 
 For a timeout or ambiguous result, retry with the same `submissionId`, exact scope, and unchanged arguments. On conflict, stop and reconcile the existing submission. Check the returned memory ID and status. A successful new submission starts as `Pending`, `AgentObservation`, and `Unverified`, even when you checked the evidence yourself. Curation can make it retrievable later. Restricted read-only MCP exposes only `get_project_context`.
+
+## This repository
+
+When working on the Memory Workbench repository itself, its canonical project
+key is exactly `Memory Workbench` with `scopeKind: "Project"`. Pass that literal
+key to reads and authorized writes. For other repositories, use their exact configured or source-reported key as
+described above.

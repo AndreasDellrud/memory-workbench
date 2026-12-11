@@ -77,6 +77,33 @@ decide whether an API operation, transaction or workflow succeeds. Metrics can b
 lost when export fails or a process exits abruptly; no durable telemetry queue is
 provided.
 
+## Context retrieval statistics
+
+The local `GET /api/memory/stats?days=30` endpoint adds a `retrievalQuality`
+summary for all time, each scope, and each UTC day. `recentRetrievalQuality`
+covers the requested window of 7–90 UTC days including today. The default is
+30 days. All-time and per-scope summaries cover the full retained history.
+
+`sampleCount` counts instrumented successful REST and MCP context responses,
+including abstentions. A query or tag filter increments `filteredCount`; all
+other reads increment `unfilteredCount`. A limit alone leaves a read unfiltered.
+`truncationRate` divides `truncatedCount` by `sampleCount` and is zero for an
+empty sample. Earlier retrievals still contribute to the existing totals.
+
+`approximateLatencyP50Ms` and `approximateLatencyP95Ms` use nearest ranks from
+a bounded histogram of elapsed context processing time. Values report bucket
+upper bounds with one-millisecond precision through 10 ms and wider buckets
+above 10 ms. Each is null until a sample is available.
+
+`emptyScopeAbstentionCount` includes unfiltered reads without current findings
+and filtered reads of scopes without records. `emptyFilterAbstentionCount`
+covers a filtered read of a populated scope whose result contains no current
+finding. `memoryLimitAbstentionCount` counts limits that omit every current
+finding from an abstaining result. For a standalone filtered miss, the
+background writer checks exact-scope existence after the response. A concurrent
+record change can affect that classification. Stats updates are best effort and
+can be lost on overflow, shutdown, or a write failure.
+
 ## Validation and acceptance
 
 Implementation and validation are tracked in `mwb-6vq`. Automated checks,

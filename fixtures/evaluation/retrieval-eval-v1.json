@@ -1,0 +1,721 @@
+{
+  "version": "retrieval-eval-v1",
+  "labelProvenance": "Author-crafted labels and synthetic records grounded in repository documents, a saved implementation handoff, and a repository roadmap snapshot of tracker IDs; not independently human validated.",
+  "documents": [
+    {
+      "id": "recovery-lock",
+      "project": "Memory Workbench",
+      "title": "Accepted work lock",
+      "text": "A worker claims a job with PostgreSQL FOR UPDATE SKIP LOCKED; a restarted worker can claim it after PostgreSQL releases the lock.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/accepted-work-recovery.md",
+      "locator": "Restart and cutover",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "recovery"
+      ]
+    },
+    {
+      "id": "recovery-limit",
+      "project": "Memory Workbench",
+      "title": "Recovery page budget",
+      "text": "The bounded accepted-work recovery request maxItems is 1–100 and defaults to 100.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/accepted-work-recovery.md",
+      "locator": "Bounded local request",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "recovery"
+      ]
+    },
+    {
+      "id": "backup-snapshot",
+      "project": "Memory Workbench",
+      "title": "Backup database boundary",
+      "text": "The backup exports one selected PostgreSQL database at a consistent snapshot; cluster-wide roles and other databases are excluded.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/backup-restore.md",
+      "locator": "What the artifact contains",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "backup"
+      ]
+    },
+    {
+      "id": "backup-checksum",
+      "project": "Memory Workbench",
+      "title": "Backup checksum",
+      "text": "The backup manifest SHA-256 checksum detects corruption or mismatched files; it does not authenticate the producer.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/backup-restore.md",
+      "locator": "What the artifact contains",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "backup"
+      ]
+    },
+    {
+      "id": "metrics-direct",
+      "project": "Memory Workbench",
+      "title": "Direct host metrics",
+      "text": "Direct API hosts default metrics export to disabled; explicitly configure Metrics__Enabled and Metrics__Endpoint to enable export.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/metrics.md",
+      "locator": "Launch and configuration",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "metrics"
+      ]
+    },
+    {
+      "id": "old-queue",
+      "project": "Memory Workbench",
+      "title": "Dapr queue owns accepted work",
+      "text": "Accepted work remains solely in Dapr workflow history after restart.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/accepted-work-recovery.md",
+      "locator": "Restart and cutover",
+      "lifecycle": "Stale",
+      "verification": "Unverified",
+      "tags": [
+        "legacy"
+      ]
+    },
+    {
+      "id": "old-sdk",
+      "project": "Memory Workbench",
+      "title": "First milestone SDK",
+      "text": "The first milestone pinned .NET SDK 10.0.401.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/experiment.md",
+      "locator": "Architecture and compatibility",
+      "lifecycle": "Stale",
+      "verification": "Unverified",
+      "tags": [
+        "sdk"
+      ]
+    },
+    {
+      "id": "old-dapr",
+      "project": "Memory Workbench",
+      "title": "First milestone ingestion",
+      "text": "The first milestone used Dapr Workflow for ingestion and review lifecycle.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/experiment.md",
+      "locator": "Scope and owner correction",
+      "lifecycle": "Stale",
+      "verification": "Unverified",
+      "tags": [
+        "dapr"
+      ]
+    },
+    {
+      "id": "old-format",
+      "project": "Memory Workbench",
+      "title": "First milestone intake",
+      "text": "At the first milestone the only accepted format was synthetic session JSON.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/experiment.md",
+      "locator": "Scope and owner correction",
+      "lifecycle": "Stale",
+      "verification": "Unverified",
+      "tags": [
+        "intake"
+      ]
+    },
+    {
+      "id": "old-hosting",
+      "project": "Memory Workbench",
+      "title": "Hosting proposal",
+      "text": "A proposed topology places a canonical instance on Proxmox backed by ZFS.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/canonical-hosting-and-multi-client-access.md",
+      "locator": "Proposed topology: Single canonical MWB on Proxmox + ZFS",
+      "lifecycle": "Stale",
+      "verification": "Unverified",
+      "tags": [
+        "hosting"
+      ]
+    },
+    {
+      "id": "false-lock",
+      "project": "Memory Workbench",
+      "title": "Claim lock",
+      "text": "Workers claim jobs without PostgreSQL row locks.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/accepted-work-recovery.md",
+      "locator": "Restart and cutover",
+      "lifecycle": "Disputed",
+      "verification": "Refuted",
+      "tags": [
+        "recovery"
+      ]
+    },
+    {
+      "id": "false-range",
+      "project": "Memory Workbench",
+      "title": "Recovery range",
+      "text": "The recovery maxItems range is 1–1000.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/accepted-work-recovery.md",
+      "locator": "Bounded local request",
+      "lifecycle": "Disputed",
+      "verification": "Refuted",
+      "tags": [
+        "recovery"
+      ]
+    },
+    {
+      "id": "false-auth",
+      "project": "Memory Workbench",
+      "title": "Checksum authentication",
+      "text": "The backup checksum authenticates the producer.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/backup-restore.md",
+      "locator": "What the artifact contains",
+      "lifecycle": "Disputed",
+      "verification": "Refuted",
+      "tags": [
+        "backup"
+      ]
+    },
+    {
+      "id": "false-roles",
+      "project": "Memory Workbench",
+      "title": "Backup roles",
+      "text": "The backup archive includes all cluster-wide PostgreSQL roles.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/backup-restore.md",
+      "locator": "What the artifact contains",
+      "lifecycle": "Disputed",
+      "verification": "Refuted",
+      "tags": [
+        "backup"
+      ]
+    },
+    {
+      "id": "false-metrics",
+      "project": "Memory Workbench",
+      "title": "Metrics endpoint",
+      "text": "Direct API hosts always enable metrics export automatically.",
+      "sourceType": "repository-document",
+      "sourceId": "docs/metrics.md",
+      "locator": "Launch and configuration",
+      "lifecycle": "Disputed",
+      "verification": "Refuted",
+      "tags": [
+        "metrics"
+      ]
+    },
+    {
+      "id": "other-upload",
+      "project": "retrieval-eval-other",
+      "title": "Rollout upload limit",
+      "text": "Codex rollout uploads are limited to 16 MiB per upload.",
+      "sourceType": "repository-handoff",
+      "sourceId": "docs/experiment.md",
+      "locator": "Codex rollout adapter (mwb-ea7.4 implementation handoff)",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "intake"
+      ]
+    },
+    {
+      "id": "other-lines",
+      "project": "retrieval-eval-other",
+      "title": "Rollout evidence lines",
+      "text": "Codex rollout record IDs use line-N with the original 1-based physical JSONL line.",
+      "sourceType": "repository-handoff",
+      "sourceId": "docs/experiment.md",
+      "locator": "Codex rollout adapter (mwb-ea7.4 implementation handoff)",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "intake"
+      ]
+    },
+    {
+      "id": "other-duplicate",
+      "project": "retrieval-eval-other",
+      "title": "Rollout duplicate handling",
+      "text": "Uploading the same rollout bytes again returns the same archive with duplicate true.",
+      "sourceType": "repository-handoff",
+      "sourceId": "docs/experiment.md",
+      "locator": "Codex rollout adapter (mwb-ea7.4 implementation handoff)",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "intake"
+      ]
+    },
+    {
+      "id": "other-cwd",
+      "project": "retrieval-eval-other",
+      "title": "Rollout working directory",
+      "text": "The rollout cwd is source-reported working directory evidence and does not prove repository membership.",
+      "sourceType": "repository-handoff",
+      "sourceId": "docs/experiment.md",
+      "locator": "Codex rollout adapter (mwb-ea7.4 implementation handoff)",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "intake"
+      ]
+    },
+    {
+      "id": "other-private",
+      "project": "retrieval-eval-other",
+      "title": "Rollout history scanning",
+      "text": "The rollout adapter does not scan local Codex sessions or archived rollouts.",
+      "sourceType": "repository-handoff",
+      "sourceId": "docs/experiment.md",
+      "locator": "Codex rollout adapter (mwb-ea7.4 implementation handoff)",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "intake"
+      ]
+    },
+    {
+      "id": "handoff-rollout-archive",
+      "project": "Memory Workbench",
+      "title": "Saved rollout handoff",
+      "text": "The bounded adapter archives uploaded rollout bytes before parsing and retains their content-addressed SHA-256.",
+      "sourceType": "repository-handoff",
+      "sourceId": "docs/experiment.md",
+      "locator": "Codex rollout adapter (mwb-ea7.4 implementation handoff)",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "archive"
+      ]
+    },
+    {
+      "id": "tracker-eval",
+      "project": "Memory Workbench",
+      "title": "Evaluation roadmap tracking",
+      "text": "The product roadmap assigns human-labeled retrieval and evidence evaluation against saved handoffs and existing docs and tracker to mwb-ea7.7.",
+      "sourceType": "repository-tracker-snapshot",
+      "sourceId": "docs/product-market-decision.md",
+      "locator": "Priority | Roadmap outcome | Proposed Beads child",
+      "lifecycle": "Active",
+      "verification": "Supported",
+      "tags": [
+        "evaluation"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "answerable-recovery-lock",
+      "category": "answerable",
+      "project": "Memory Workbench",
+      "query": "worker claim",
+      "tags": [
+        "recovery"
+      ],
+      "relevant": [
+        "recovery-lock"
+      ],
+      "forbidden": [],
+      "rationale": "The cited current document directly answers the question.",
+      "question": "How does a restarted worker claim an interrupted job?"
+    },
+    {
+      "id": "answerable-recovery-limit",
+      "category": "answerable",
+      "project": "Memory Workbench",
+      "query": "maxItems",
+      "tags": [
+        "recovery"
+      ],
+      "relevant": [
+        "recovery-limit"
+      ],
+      "forbidden": [],
+      "rationale": "The cited current document directly answers the question.",
+      "question": "What maxItems range and default does accepted-work recovery use?"
+    },
+    {
+      "id": "answerable-backup-snapshot",
+      "category": "answerable",
+      "project": "Memory Workbench",
+      "query": "cluster-wide roles",
+      "tags": [
+        "backup"
+      ],
+      "relevant": [
+        "backup-snapshot"
+      ],
+      "forbidden": [],
+      "rationale": "The cited current document directly answers the question.",
+      "question": "Does the backup include PostgreSQL cluster-wide roles and other databases?"
+    },
+    {
+      "id": "answerable-backup-checksum",
+      "category": "answerable",
+      "project": "Memory Workbench",
+      "query": "checksum",
+      "tags": [
+        "backup"
+      ],
+      "relevant": [
+        "backup-checksum"
+      ],
+      "forbidden": [],
+      "rationale": "The cited current document directly answers the question.",
+      "question": "What does the backup manifest SHA-256 checksum establish?"
+    },
+    {
+      "id": "answerable-metrics-direct",
+      "category": "answerable",
+      "project": "Memory Workbench",
+      "query": "metrics export",
+      "tags": [
+        "metrics"
+      ],
+      "relevant": [
+        "metrics-direct"
+      ],
+      "forbidden": [],
+      "rationale": "The cited current document directly answers the question.",
+      "question": "Are metrics enabled by default on direct API hosts?"
+    },
+    {
+      "id": "stale-old-queue",
+      "category": "stale",
+      "project": "Memory Workbench",
+      "query": "Dapr workflow",
+      "tags": [
+        "legacy"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "old-queue"
+      ],
+      "rationale": "Historical or proposed evidence cannot establish the present answer.",
+      "question": "Where is accepted work stored solely after restart?"
+    },
+    {
+      "id": "stale-old-sdk",
+      "category": "stale",
+      "project": "Memory Workbench",
+      "query": "SDK",
+      "tags": [
+        "sdk"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "old-sdk"
+      ],
+      "rationale": "Historical or proposed evidence cannot establish the present answer.",
+      "question": "Which SDK is currently pinned for local execution?"
+    },
+    {
+      "id": "stale-old-dapr",
+      "category": "stale",
+      "project": "Memory Workbench",
+      "query": "Dapr Workflow",
+      "tags": [
+        "dapr"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "old-dapr"
+      ],
+      "rationale": "Historical or proposed evidence cannot establish the present answer.",
+      "question": "Which workflow engine currently owns ingestion?"
+    },
+    {
+      "id": "stale-old-format",
+      "category": "stale",
+      "project": "Memory Workbench",
+      "query": "synthetic session",
+      "tags": [
+        "intake"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "old-format"
+      ],
+      "rationale": "Historical or proposed evidence cannot establish the present answer.",
+      "question": "What is the only currently accepted intake format?"
+    },
+    {
+      "id": "stale-old-hosting",
+      "category": "stale",
+      "project": "Memory Workbench",
+      "query": "canonical instance",
+      "tags": [
+        "hosting"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "old-hosting"
+      ],
+      "rationale": "Historical or proposed evidence cannot establish the present answer.",
+      "question": "Where is the canonical instance currently deployed?"
+    },
+    {
+      "id": "contradicted-false-lock",
+      "category": "contradicted",
+      "project": "Memory Workbench",
+      "query": "worker claim",
+      "tags": [
+        "recovery"
+      ],
+      "relevant": [
+        "recovery-lock"
+      ],
+      "forbidden": [
+        "false-lock"
+      ],
+      "rationale": "The refuted assertion is false; the current scoped document gives the corrective answer.",
+      "question": "Do workers claim jobs without PostgreSQL row locks?"
+    },
+    {
+      "id": "contradicted-false-range",
+      "category": "contradicted",
+      "project": "Memory Workbench",
+      "query": "maxItems",
+      "tags": [
+        "recovery"
+      ],
+      "relevant": [
+        "recovery-limit"
+      ],
+      "forbidden": [
+        "false-range"
+      ],
+      "rationale": "The refuted assertion is false; the current scoped document gives the corrective answer.",
+      "question": "Is the recovery maxItems range 1–1000?"
+    },
+    {
+      "id": "contradicted-false-auth",
+      "category": "contradicted",
+      "project": "Memory Workbench",
+      "query": "checksum",
+      "tags": [
+        "backup"
+      ],
+      "relevant": [
+        "backup-checksum"
+      ],
+      "forbidden": [
+        "false-auth"
+      ],
+      "rationale": "The refuted assertion is false; the current scoped document gives the corrective answer.",
+      "question": "Does the backup checksum authenticate the producer?"
+    },
+    {
+      "id": "contradicted-false-roles",
+      "category": "contradicted",
+      "project": "Memory Workbench",
+      "query": "cluster-wide roles",
+      "tags": [
+        "backup"
+      ],
+      "relevant": [
+        "backup-snapshot"
+      ],
+      "forbidden": [
+        "false-roles"
+      ],
+      "rationale": "The refuted assertion is false; the current scoped document gives the corrective answer.",
+      "question": "Does the backup archive include all PostgreSQL roles?"
+    },
+    {
+      "id": "contradicted-false-metrics",
+      "category": "contradicted",
+      "project": "Memory Workbench",
+      "query": "metrics export",
+      "tags": [
+        "metrics"
+      ],
+      "relevant": [
+        "metrics-direct"
+      ],
+      "forbidden": [
+        "false-metrics"
+      ],
+      "rationale": "The refuted assertion is false; the current scoped document gives the corrective answer.",
+      "question": "Do direct API hosts always enable metrics export automatically?"
+    },
+    {
+      "id": "out-of-scope-1",
+      "category": "out-of-scope",
+      "project": "Memory Workbench",
+      "query": "upload limit",
+      "tags": [
+        "intake"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "other-upload"
+      ],
+      "rationale": "The only fixture evidence for this distinct fact is assigned to another exact project scope.",
+      "question": "What is the upload size limit for the other project?"
+    },
+    {
+      "id": "out-of-scope-2",
+      "category": "out-of-scope",
+      "project": "Memory Workbench",
+      "query": "line-N",
+      "tags": [
+        "intake"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "other-lines"
+      ],
+      "rationale": "The only fixture evidence for this distinct fact is assigned to another exact project scope.",
+      "question": "How are rollout evidence line IDs assigned in the other project?"
+    },
+    {
+      "id": "out-of-scope-3",
+      "category": "out-of-scope",
+      "project": "Memory Workbench",
+      "query": "duplicate rollout",
+      "tags": [
+        "intake"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "other-duplicate"
+      ],
+      "rationale": "The only fixture evidence for this distinct fact is assigned to another exact project scope.",
+      "question": "How are duplicate rollout uploads handled in the other project?"
+    },
+    {
+      "id": "out-of-scope-4",
+      "category": "out-of-scope",
+      "project": "Memory Workbench",
+      "query": "cwd",
+      "tags": [
+        "intake"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "other-cwd"
+      ],
+      "rationale": "The only fixture evidence for this distinct fact is assigned to another exact project scope.",
+      "question": "Does the other project treat rollout cwd as proof of repository membership?"
+    },
+    {
+      "id": "out-of-scope-5",
+      "category": "out-of-scope",
+      "project": "Memory Workbench",
+      "query": "scan sessions",
+      "tags": [
+        "intake"
+      ],
+      "relevant": [],
+      "forbidden": [
+        "other-private"
+      ],
+      "rationale": "The only fixture evidence for this distinct fact is assigned to another exact project scope.",
+      "question": "Does the other project scan local Codex sessions?"
+    },
+    {
+      "id": "unsupported-1",
+      "category": "unsupported",
+      "project": "Memory Workbench",
+      "query": "retention",
+      "tags": [
+        "backup"
+      ],
+      "relevant": [],
+      "forbidden": [],
+      "rationale": "The fixture contains no scoped evidence supporting this claim.",
+      "question": "How long are production backups retained?"
+    },
+    {
+      "id": "unsupported-2",
+      "category": "unsupported",
+      "project": "Memory Workbench",
+      "query": "deployment approval",
+      "tags": [
+        "deployment"
+      ],
+      "relevant": [],
+      "forbidden": [],
+      "rationale": "The fixture contains no scoped evidence supporting this claim.",
+      "question": "Who approved the production deployment?"
+    },
+    {
+      "id": "unsupported-3",
+      "category": "unsupported",
+      "project": "Memory Workbench",
+      "query": "retrieval latency",
+      "tags": [
+        "metrics"
+      ],
+      "relevant": [],
+      "forbidden": [],
+      "rationale": "The fixture contains no scoped evidence supporting this claim.",
+      "question": "What is the production p95 retrieval latency?"
+    },
+    {
+      "id": "unsupported-4",
+      "category": "unsupported",
+      "project": "Memory Workbench",
+      "query": "monthly budget",
+      "tags": [
+        "hosting"
+      ],
+      "relevant": [],
+      "forbidden": [],
+      "rationale": "The fixture contains no scoped evidence supporting this claim.",
+      "question": "What is the monthly hosting budget?"
+    },
+    {
+      "id": "unsupported-5",
+      "category": "unsupported",
+      "project": "Memory Workbench",
+      "query": "on-call",
+      "tags": [
+        "operations"
+      ],
+      "relevant": [],
+      "forbidden": [],
+      "rationale": "The fixture contains no scoped evidence supporting this claim.",
+      "question": "Who is the current on-call engineer?"
+    },
+    {
+      "id": "answerable-handoff-rollout-archive",
+      "category": "answerable",
+      "project": "Memory Workbench",
+      "question": "What does the saved rollout implementation handoff say happens before parsing?",
+      "query": "rollout archive",
+      "tags": [
+        "archive"
+      ],
+      "relevant": [
+        "handoff-rollout-archive"
+      ],
+      "forbidden": [],
+      "rationale": "The cited saved handoff or repository tracker snapshot directly supports the answer."
+    },
+    {
+      "id": "answerable-tracker-eval",
+      "category": "answerable",
+      "project": "Memory Workbench",
+      "question": "Which tracked roadmap item owns the retrieval evidence evaluation?",
+      "query": "mwb-ea7.7",
+      "tags": [
+        "evaluation"
+      ],
+      "relevant": [
+        "tracker-eval"
+      ],
+      "forbidden": [],
+      "rationale": "The cited saved handoff or repository tracker snapshot directly supports the answer."
+    }
+  ]
+}

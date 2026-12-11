@@ -75,3 +75,9 @@ _Add a brief overview of your project architecture_
 ## Conventions & Patterns
 
 _Add your project-specific conventions here_
+
+## Memory Workbench scope
+
+For this repository, use the exact Memory Workbench project key `Memory Workbench`
+with `scopeKind: "Project"`. Use the canonical scope name or the value of `AGENTOS_MEMORY_SCOPE` where it
+provides that exact key; do not substitute a raw checkout path.

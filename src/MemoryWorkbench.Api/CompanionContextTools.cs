@@ -53,7 +53,7 @@ public sealed class CompanionContextTools(ProjectContextReader reader, IHttpCont
             if (JsonSerializer.SerializeToUtf8Bytes(envelope, McpJsonUtilities.DefaultOptions).Length > CompanionAccess.MaximumContextBytes - 1024)
                 return Failure(413);
 
-            reader.RecordSuccess(result.Context!, RetrievalChannel.Mcp);
+            reader.RecordSuccess(result, RetrievalChannel.Mcp);
             return response;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }

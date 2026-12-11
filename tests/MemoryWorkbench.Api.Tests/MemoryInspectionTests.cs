@@ -87,19 +87,23 @@ public sealed partial class CompanionAccessTests
             var legacy = (await query.LoadAsync<RetrievalStatistics>(scopeId))!;
             Assert.Equal(0, legacy.RestCount);
             Assert.Equal(0, legacy.McpCount);
+            Assert.Null(legacy.LatencyHistogram);
         }
 
         var memoryId = "stats-" + Guid.NewGuid().ToString("N");
         await Task.WhenAll(
             writer.RecordAsync(scope, false, [memoryId, memoryId], RetrievalChannel.Rest,
-                atUtc.ToOffset(TimeSpan.FromHours(2)), default),
-            writer.RecordAsync(scope, true, [], RetrievalChannel.Mcp, atUtc.AddMinutes(-1), default));
+                atUtc.ToOffset(TimeSpan.FromHours(2)), default,
+                new RetrievalMeasurement(TimeSpan.FromMilliseconds(17), true, true, RetrievalAbstention.None)),
+            writer.RecordAsync(scope, true, [], RetrievalChannel.Mcp, atUtc.AddMinutes(-1), default,
+                new RetrievalMeasurement(TimeSpan.FromMilliseconds(5), false, false, RetrievalAbstention.EmptyScope)));
 
         await using (var query = store.QuerySession())
         {
             var memory = (await query.LoadAsync<RetrievalStatistics>("memory:" + memoryId))!;
             Assert.Equal(1, memory.RetrievalCount);
             Assert.Equal(atUtc, memory.LastRetrievedAtUtc);
+            Assert.Null(memory.LatencyHistogram);
         }
 
         using var response = await client.GetAsync("/api/memory/stats?days=7");
@@ -107,13 +111,18 @@ public sealed partial class CompanionAccessTests
         Assert.True(response.Headers.CacheControl!.NoStore);
         var statistics = (await response.Content.ReadFromJsonAsync<MemoryStatistics>(Json))!;
         Assert.Equal(Enumerable.Range(0, 7).Select(date.AddDays), statistics.Daily.Select(day => day.Date));
-        Assert.Equal(new DailyRetrievalStatistics(date, 2, 1, 1, 1, 1), statistics.Daily[0]);
+        var quality = new RetrievalQuality(2, 1, 1, 1, 0.5, 1, 0, 0, 5, 20);
+        Assert.Equal(new DailyRetrievalStatistics(date, 2, 1, 1, 1, 1) { RetrievalQuality = quality }, statistics.Daily[0]);
         Assert.Equal(new DailyRetrievalStatistics(date.AddDays(1), 0, 0, 0, 0, 0), statistics.Daily[1]);
         var activity = Assert.Single(statistics.Scopes, row => row.Scope == scope);
-        Assert.Equal(new ScopeActivity(scope, MemoryScopeKind.Project, 0, 0, 6, 4, 2, 1, 1, atUtc), activity);
+        Assert.Equal(new ScopeActivity(scope, MemoryScopeKind.Project, 0, 0, 6, 4, 2, 1, 1, atUtc)
+        {
+            RetrievalQuality = quality
+        }, activity);
 
         var defaultWindow = (await client.GetFromJsonAsync<MemoryStatistics>("/api/memory/stats", Json))!;
         Assert.Equal(30, defaultWindow.Daily.Count);
+        Assert.Equal(statistics.Daily.Sum(day => day.RetrievalQuality.SampleCount), statistics.RecentRetrievalQuality.SampleCount);
         var maximumWindow = (await client.GetFromJsonAsync<MemoryStatistics>("/api/memory/stats?days=90", Json))!;
         Assert.Equal(90, maximumWindow.Daily.Count);
     }
@@ -273,6 +282,12 @@ public sealed partial class CompanionAccessTests
         Assert.Equal(9, detail.GetProperty("retrievalCount").GetInt64());
         Assert.Equal(projectReads.LastRetrievedAtUtc, detail.GetProperty("lastRetrievedAtUtc").GetDateTimeOffset());
 
+        var limitedContext = (await client.GetFromJsonAsync<ProjectKnowledgeContext>(
+            "/api/context?scope=" + encoded + "&limit=1", Json))!;
+        Assert.True(limitedContext.Truncated);
+        Assert.True(limitedContext.Abstained);
+        await WaitForReadsAsync(project, 10);
+
         await using (var session = store.LightweightSession())
         {
             session.Store(cold);
@@ -280,7 +295,7 @@ public sealed partial class CompanionAccessTests
         }
 
         var dashboard = (await client.GetFromJsonAsync<MemoryStatistics>("/api/memory/stats?days=14", Json))!;
-        Assert.Equal(9, Assert.Single(dashboard.Scopes, row => row.Scope == project).RestCount);
+        Assert.Equal(10, Assert.Single(dashboard.Scopes, row => row.Scope == project).RestCount);
         Assert.Equal(1, Assert.Single(dashboard.Scopes, row => row.Scope == owner).McpCount);
         Assert.Equal(1, reads.RestCount);
         Assert.Equal(1, reads.McpCount);
@@ -290,6 +305,29 @@ public sealed partial class CompanionAccessTests
         Assert.Equal(dashboard.Scopes.Sum(row => row.RetrievalCount), dashboard.TotalRetrievals);
         Assert.Equal(dashboard.Scopes.OrderByDescending(row => row.RetrievalCount).ThenByDescending(row => row.ActiveCount),
             dashboard.Scopes);
+
+        Assert.True((await client.GetFromJsonAsync<ProjectKnowledgeContext>(
+            "/api/context?scope=" + encoded + "&query=unmatched-" + key, Json))!.Abstained);
+        Assert.True((await client.GetFromJsonAsync<ProjectKnowledgeContext>(
+            "/api/context?scope=" + key + "&query=unmatched-" + key, Json))!.Abstained);
+        await WaitForReadsAsync(project, 11);
+        await WaitForReadsAsync(key, 3);
+
+        dashboard = (await client.GetFromJsonAsync<MemoryStatistics>("/api/memory/stats?days=14", Json))!;
+        var projectQuality = Assert.Single(dashboard.Scopes, row => row.Scope == project).RetrievalQuality;
+        Assert.Equal(11, projectQuality.SampleCount);
+        Assert.Equal(1, projectQuality.FilteredCount);
+        Assert.Equal(10, projectQuality.UnfilteredCount);
+        Assert.Equal(1, projectQuality.TruncatedCount);
+        Assert.Equal(1d / 11d, projectQuality.TruncationRate);
+        Assert.Equal(0, projectQuality.EmptyScopeAbstentionCount);
+        Assert.Equal(1, projectQuality.EmptyFilterAbstentionCount);
+        Assert.Equal(1, projectQuality.MemoryLimitAbstentionCount);
+        Assert.True(projectQuality.ApproximateLatencyP50Ms <= projectQuality.ApproximateLatencyP95Ms);
+        var unknownQuality = Assert.Single(dashboard.Scopes, row => row.Scope == key).RetrievalQuality;
+        Assert.Equal(1, unknownQuality.FilteredCount);
+        Assert.Equal(3, unknownQuality.EmptyScopeAbstentionCount);
+        Assert.Equal(0, unknownQuality.EmptyFilterAbstentionCount);
 
         var failingScope = "fail-stats-" + key;
         var constraint = "fail_stats_" + key;
@@ -312,7 +350,7 @@ public sealed partial class CompanionAccessTests
             // A later queued read confirms that the writer continued after both failures.
             Assert.False((await client.GetFromJsonAsync<ProjectKnowledgeContext>(
                 "/api/context?scope=" + encoded, Json))!.Abstained);
-            AssertReadCounts(await WaitForReadsAsync(project, 10), 10, 10, 0);
+            AssertReadCounts(await WaitForReadsAsync(project, 12), 12, 10, 2);
             var afterFailure = (await client.GetFromJsonAsync<MemoryScopeSummary[]>("/api/memory/scopes", Json))!;
             Assert.DoesNotContain(afterFailure, summary => summary.Project == failingScope);
         }

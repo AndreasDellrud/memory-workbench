@@ -125,3 +125,11 @@ bd prime                # Refresh Beads context
 
 **Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
 <!-- END BEADS CODEX SETUP -->
+
+## Memory Workbench scope
+
+For this repository, the canonical Memory Workbench project key is exactly
+`Memory Workbench` (`scopeKind: "Project"`). Use the memory-workbench skill when
+prior evidence could change a decision. Pass this key verbatim to both reads and authorized writes. Use the canonical
+scope name or the value of `AGENTOS_MEMORY_SCOPE` where it provides that exact
+key; do not use a raw checkout path as a substitute.

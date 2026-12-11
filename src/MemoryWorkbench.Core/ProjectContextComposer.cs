@@ -20,6 +20,9 @@ public sealed record ProjectKnowledgeContext(
 {
     public int TotalAvailableCount { get; init; }
     public bool Truncated { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool CurrentMemoriesOmittedByLimit { get; init; }
 }
 
 public sealed class ProjectContextComposer
@@ -144,7 +147,8 @@ public sealed class ProjectContextComposer
             scope.Kind)
         {
             TotalAvailableCount = totalAvailableCount,
-            Truncated = truncated
+            Truncated = truncated,
+            CurrentMemoriesOmittedByLimit = hadCurrentMemories && currentMemories.Length == 0
         };
     }
 

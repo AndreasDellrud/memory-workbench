@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+database=$(docker run --rm -d -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture-only postgres:18.3)
+trap 'docker rm -f "$database" >/dev/null' EXIT
+port=$(docker port "$database" 5432/tcp)
+export MEMORY_WORKBENCH_TEST_DATABASE="Host=127.0.0.1;Port=${port##*:};Username=postgres;Password=fixture-only;Database=postgres"
+for ((attempt=0; attempt<60; attempt++)); do
+    if docker exec "$database" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then
+        dotnet test tests/MemoryWorkbench.Api.Tests --filter FullyQualifiedName~Evaluate_retrieval_v1 --logger 'console;verbosity=detailed'
+        exit
+    fi
+    sleep 1
+done
+echo 'Disposable PostgreSQL did not become ready in 60 seconds.' >&2
+exit 1

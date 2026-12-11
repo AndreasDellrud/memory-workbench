@@ -12,6 +12,7 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <None Include="../../fixtures/evaluation/retrieval-eval-v1.json" Link="Fixtures/retrieval-eval-v1.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../../src/MemoryWorkbench.Api/MemoryWorkbench.Api.csproj" />
   </ItemGroup>
 </Project>

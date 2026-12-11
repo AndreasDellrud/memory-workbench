@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
@@ -9,7 +10,12 @@ public sealed record ProjectContextReadResult(
     int StatusCode,
     ProjectKnowledgeContext? Context = null,
     byte[]? Json = null,
-    string? Error = null);
+    string? Error = null)
+{
+    internal long StartedAt { get; init; }
+    internal bool Filtered { get; init; }
+    internal RetrievalAbstention Abstention { get; init; }
+}
 
 /// <summary>Shared retrieval boundary for REST and MCP; a denied read never becomes abstention.</summary>
 public sealed class ProjectContextReader(
@@ -19,8 +25,9 @@ public sealed class ProjectContextReader(
     RetrievalStatisticsWorker statistics,
     IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> jsonOptions)
 {
-    internal void RecordSuccess(ProjectKnowledgeContext context, RetrievalChannel channel) =>
-        statistics.Enqueue(context, channel);
+    internal void RecordSuccess(ProjectContextReadResult result, RetrievalChannel channel) =>
+        statistics.Enqueue(result.Context!, channel, new RetrievalMeasurement(
+            Stopwatch.GetElapsedTime(result.StartedAt), result.Filtered, result.Context!.Truncated, result.Abstention));
 
     public Task<ProjectContextReadResult> ReadAsync(
         string? project,
@@ -37,6 +44,7 @@ public sealed class ProjectContextReader(
         int? limit = null,
         string[]? tags = null)
     {
+        var startedAt = Stopwatch.GetTimestamp();
         if (!MemoryScope.TryParseOptionalKind(scopeKind, out var expectedKind, out var kindError))
             return new(StatusCodes.Status400BadRequest, Error: kindError);
         if (!MemoryScope.TryParse(project, expectedKind, out var scope, out var scopeError))
@@ -55,6 +63,7 @@ public sealed class ProjectContextReader(
         }
 
         var filtered = query is not null || normalizedTags.Length > 0;
+        bool? scopeExists = null;
         IReadOnlyList<KnowledgeCandidate> candidates = [];
         IReadOnlyList<AgentMemoryRecord> memories;
         if (grant is null && filtered)
@@ -70,6 +79,7 @@ public sealed class ProjectContextReader(
             if (!CompanionAccess.AllowsContext(grant, scope.Key, snapshot.Candidates, snapshot.Memories))
                 return new(StatusCodes.Status403Forbidden);
 
+            scopeExists = snapshot.Candidates.Count + snapshot.Memories.Count > 0;
             memories = snapshot.Matches;
         }
         else
@@ -97,6 +107,23 @@ public sealed class ProjectContextReader(
         if (grant is not null && bytes.Length > CompanionAccess.MaximumContextBytes)
             return new(StatusCodes.Status413PayloadTooLarge);
 
-        return new(StatusCodes.Status200OK, context, bytes);
+        var abstention = RetrievalAbstention.None;
+        if (context.Abstained)
+        {
+            abstention = (context.CurrentMemoriesOmittedByLimit, filtered, scopeExists, memories.Count) switch
+            {
+                (true, _, _, _) => RetrievalAbstention.MemoryLimit,
+                (false, false, _, _) or (false, true, false, _) => RetrievalAbstention.EmptyScope,
+                (false, true, true, _) or (false, true, _, > 0) => RetrievalAbstention.EmptyFilter,
+                _ => RetrievalAbstention.CheckScope
+            };
+        }
+
+        return new(StatusCodes.Status200OK, context, bytes)
+        {
+            StartedAt = startedAt,
+            Filtered = filtered,
+            Abstention = abstention
+        };
     }
 }
