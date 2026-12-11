@@ -1,0 +1,37 @@
+{
+  "revisionRequest": {
+    "project": "AgentOS",
+    "threadId": "design-01",
+    "expectedRevision": 0,
+    "submissionId": "submit-01",
+    "summary": "The trial favored an offline queue for Montréal. Capacity is still uncertain, and one reviewer preferred a relay.",
+    "sourceId": "trial",
+    "locator": "discussion-01",
+    "submittedBy": "trial-agent"
+  },
+  "revisionResponse": {
+    "project": "AgentOS",
+    "threadId": "design-01",
+    "revision": 1,
+    "submissionId": "submit-01"
+  },
+  "recallRequest": {
+    "project": "AgentOS",
+    "query": "offline queue",
+    "limit": 1
+  },
+  "recallResponse": {
+    "project": "AgentOS",
+    "items": [
+      {
+        "threadId": "design-01",
+        "revision": 1,
+        "summary": "The trial favored an offline queue for Montréal. Capacity is still uncertain, and one reviewer preferred a relay.",
+        "sourceId": "trial",
+        "locator": "discussion-01",
+        "updatedAtUtc": "2026-12-12T12:00:00Z",
+        "reason": "Matching terms in the current discussion summary."
+      }
+    ]
+  }
+}

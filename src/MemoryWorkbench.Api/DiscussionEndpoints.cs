@@ -1,0 +1,148 @@
+using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using MemoryWorkbench.Core;
+using MemoryWorkbench.Persistence;
+using Microsoft.AspNetCore.Http.Json;
+using Microsoft.Extensions.Options;
+
+namespace MemoryWorkbench.Api;
+
+internal static class DiscussionEndpoints
+{
+    internal const string RecallPath = "/api/discussions/recall";
+    internal const string RevisionsPath = "/api/discussions/revisions";
+    private const int MaximumRecallResponseBytes = 32 * 1024;
+
+    internal static void MapDiscussions(this WebApplication app)
+    {
+        app.MapPost(RecallPath, RecallAsync);
+        app.MapPost(RevisionsPath, SubmitAsync);
+    }
+
+    private static async Task<IResult> RecallAsync(
+        RecallRequest request,
+        HttpContext context,
+        DiscussionRepository repository,
+        IOptions<JsonOptions> jsonOptions,
+        CancellationToken cancellationToken)
+    {
+        if (!IsExactScope(request.Project) || !IsText(request.Query, 500, allowMultiline: true)
+            || request.Limit is not (>= 1 and <= 3))
+        {
+            return Results.BadRequest(new { error = "An exact scope in project, a query of 1 to 500 characters, and a limit of 1 to 3 are required." });
+        }
+
+        var grant = CompanionAccess.Grant(context);
+        if (grant is null || !grant.AllowsScope(request.Project))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var items = await repository.RecallAsync(
+            request.Project, request.Query, request.Limit.Value, grant.SourceIds, cancellationToken);
+        // A matching item that cannot fit is a size error, not an empty match set.
+        var minimumCount = Math.Min(items.Count, 1);
+        for (var count = items.Count; count >= minimumCount; count--)
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(
+                new { project = request.Project, items = items.Take(count) }, jsonOptions.Value.SerializerOptions);
+            if (bytes.Length <= MaximumRecallResponseBytes)
+            {
+                return Results.Bytes(bytes, "application/json");
+            }
+        }
+
+        return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    }
+
+    private static async Task<IResult> SubmitAsync(
+        RevisionRequest request,
+        HttpContext context,
+        DiscussionRepository repository,
+        CancellationToken cancellationToken)
+    {
+        if (!IsExactScope(request.Project) || !IsExactValue(request.ThreadId, 256)
+            || !IsExactValue(request.SubmissionId) || request.ExpectedRevision is not >= 0
+            || !IsText(request.Summary, 1200, allowMultiline: true) || !IsExactValue(request.SourceId, 512)
+            || !IsExactValue(request.Locator, 512) || !IsExactValue(request.SubmittedBy))
+        {
+            return Results.BadRequest(new
+            {
+                error = "Supply an exact scope in project, a thread ID of up to 256 characters, a submission ID, a non-negative revision, a summary of 1 to 1200 characters, a source ID and locator of up to 512 characters each, and a caller."
+            });
+        }
+
+        var grant = CompanionAccess.Grant(context);
+        if (grant is null || !grant.AllowsScope(request.Project)
+            || !string.Equals(request.SubmittedBy, grant.Caller, StringComparison.Ordinal)
+            || !grant.SourceIds.Contains(request.SourceId, StringComparer.Ordinal))
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+
+        var submission = new DiscussionRevisionSubmission(request.Project, request.ThreadId,
+            request.ExpectedRevision.Value, request.SubmissionId, request.Summary,
+            request.SourceId, request.Locator, request.SubmittedBy);
+        try
+        {
+            return Results.Ok(await repository.SubmitAsync(submission, grant.SourceIds, cancellationToken));
+        }
+        catch (DiscussionRevisionConflictException)
+        {
+            return Results.Conflict(new { error = "The expected revision or submission ID conflicts with a stored revision." });
+        }
+        catch (DiscussionRevisionAccessException)
+        {
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
+    }
+
+    private static bool IsExactScope([NotNullWhen(true)] string? project) =>
+        IsExactValue(project, MemoryScope.MaximumScopeLength) && MemoryScope.TryParse(project, out _, out _);
+
+    private static bool IsExactValue([NotNullWhen(true)] string? value, int maximumLength = int.MaxValue) =>
+        IsText(value, maximumLength) && string.Equals(value, value.Trim(), StringComparison.Ordinal);
+
+    private static bool IsText([NotNullWhen(true)] string? value, int maximumLength, bool allowMultiline = false)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > maximumLength)
+        {
+            return false;
+        }
+
+        var remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            if (Rune.DecodeFromUtf16(remaining, out var rune, out var consumed) != OperationStatus.Done)
+            {
+                return false;
+            }
+
+            remaining = remaining[consumed..];
+            if (allowMultiline && rune.Value is '\r' or '\n' or '\t')
+            {
+                continue;
+            }
+
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    private sealed record RecallRequest(string? Project, string? Query,
+        [property: JsonNumberHandling(JsonNumberHandling.Strict)] int? Limit);
+
+    [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+    private sealed record RevisionRequest(string? Project, string? ThreadId,
+        [property: JsonNumberHandling(JsonNumberHandling.Strict)] int? ExpectedRevision,
+        string? SubmissionId, string? Summary, string? SourceId, string? Locator, string? SubmittedBy);
+}

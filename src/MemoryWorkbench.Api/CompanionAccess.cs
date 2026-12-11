@@ -116,7 +116,11 @@ public sealed class CompanionAccess
             return;
         }
 
-        var mcpRequest = context.Request.Path == "/mcp" && HttpMethods.IsPost(context.Request.Method);
+        var isPost = HttpMethods.IsPost(context.Request.Method);
+        var mcpRequest = context.Request.Path == "/mcp" && isPost;
+        var submissionRequest = context.Request.Path == "/api/memory/submissions" && isPost;
+        var discussionRequest = isPost && (context.Request.Path == DiscussionEndpoints.RecallPath
+            || context.Request.Path == DiscussionEndpoints.RevisionsPath);
         if (mcpRequest && !grant.ReadOnlyMcp)
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -125,7 +129,8 @@ public sealed class CompanionAccess
 
         // Closed route allowlist precedes static files, diagnostics and admin handlers.
         if (!(context.Request.Path == "/api/context" && HttpMethods.IsGet(context.Request.Method))
-            && !(context.Request.Path == "/api/memory/submissions" && HttpMethods.IsPost(context.Request.Method))
+            && !submissionRequest
+            && !discussionRequest
             && !mcpRequest)
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -134,7 +139,7 @@ public sealed class CompanionAccess
 
         if (context.Request.Path == "/api/context"
             && !ContextLookup.HasValidQueryKeys(context.Request.Query)
-            || (context.Request.Path == "/api/memory/submissions" || mcpRequest) && context.Request.Query.Count != 0)
+            || (submissionRequest || discussionRequest || mcpRequest) && context.Request.Query.Count != 0)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;

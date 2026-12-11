@@ -97,6 +97,10 @@ app.MapHealthChecks("/health", new HealthCheckOptions
 app.MapMcp("/mcp");
 app.MapMemoryInspection();
 app.MapMemoryScopeManagement();
+if (companionAccess.Restricted)
+{
+    app.MapDiscussions();
+}
 
 app.MapGet("/api/dashboard", async (
     WorkbenchRepository repository, SemanticCuratorStatus curator, RepositoryVerifier verifier, CancellationToken cancellationToken) =>

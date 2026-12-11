@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Marten;
 using MemoryWorkbench.Api;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
@@ -234,7 +235,8 @@ public sealed partial class CompanionAccessTests
         IPAddress? remoteAddress = null,
         string? project = null,
         Action<Dictionary<string, string?>>? configureSettings = null,
-        bool failRepository = false) : WebApplicationFactory<Program>
+        bool failRepository = false,
+        string? databaseSchema = null) : WebApplicationFactory<Program>
     {
         public string Project { get; } = project ?? "synthetic-" + Guid.NewGuid().ToString("N");
         protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -249,6 +251,10 @@ public sealed partial class CompanionAccessTests
             builder.ConfigureServices(services =>
             {
                 services.AddSingleton<IStartupFilter>(new AddressFilter(remoteAddress ?? IPAddress.Loopback));
+                if (databaseSchema is not null)
+                {
+                    services.ConfigureMarten(options => options.DatabaseSchemaName = databaseSchema);
+                }
                 if (failRepository)
                 {
                     services.AddScoped<AgentMemoryRepository>(_ => throw new InvalidOperationException("synthetic-private-database-detail"));

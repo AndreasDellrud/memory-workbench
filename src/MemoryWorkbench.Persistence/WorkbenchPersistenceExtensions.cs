@@ -22,6 +22,8 @@ public static class WorkbenchPersistenceExtensions
             options.Schema.For<AcceptedWorkGeneration>();
             options.Schema.For<DurableJob>();
             options.Schema.For<RetrievalStatistics>();
+            options.Schema.For<DiscussionRevision>();
+            options.Schema.For<DiscussionThreadHead>();
         })
         .UseLightweightSessions()
         .UseNpgsqlDataSource();
@@ -32,6 +34,7 @@ public static class WorkbenchPersistenceExtensions
         services.AddSingleton<RetrievalStatisticsWriter>();
         services.AddScoped<AcceptedWorkRepository>();
         services.AddScoped<DurableJobQueue>();
+        services.AddScoped<DiscussionRepository>();
         return services;
     }
 }

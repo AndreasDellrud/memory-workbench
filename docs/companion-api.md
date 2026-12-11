@@ -195,6 +195,40 @@ corrections.
 
 ## Endpoints
 
+### `POST /api/discussions/revisions`
+
+Send a UTF-8 JSON object with `project`, `threadId`, `expectedRevision`,
+`submissionId`, `summary`, `sourceId`, `locator` and `submittedBy`. Use one
+exact scope key, opaque stable identifiers and an attributed summary of
+1–1200 characters. Preserve uncertainty and dissent in the summary. Keep raw
+chat, secrets and hidden reasoning out of submissions. The bearer grant must
+cover the scope and source, and its caller must match `submittedBy`.
+The companion accepts up to 256 UTF-16 code units for a thread ID, 512 for
+a source ID or locator, and 1200 for the summary. Queries and summaries can
+contain tabs and line breaks. Other control characters and Unicode format
+characters are invalid.
+
+Use `expectedRevision: 0` to create a thread. For a correction, send the
+current revision and a fresh submission ID. The grant must cover the current
+revision's source, and the caller must match its submitter. HTTP 200 returns `project`,
+`threadId`, the positive integer `revision` and `submissionId`. Retry an
+uncertain write with the identical body to recover its original receipt.
+A stale expected revision or conflicting reuse of a submission ID returns
+HTTP 409. Discussion history is stored separately from ordinary knowledge.
+
+### `POST /api/discussions/recall`
+
+Send `project`, an ephemeral `query` of 1–500 characters and an integer
+`limit` of 1–3. HTTP 200 returns the exact `project` and an `items` array.
+Each item contains `threadId`, `revision`, `summary`, `sourceId`, `locator`,
+`updatedAtUtc` (an ISO UTC timestamp) and `reason` (a short retrieval
+explanation). Lexical ranking considers current revisions visible under the
+grant. The producer returns as many of the top matches as fit the requested
+limit and the companion's 32 KiB JSON response budget. An empty array signals
+abstention. If the highest-ranked match alone exceeds the byte budget,
+recall returns HTTP 413. The producer and consumer can use
+the [synthetic v1 fixture](../fixtures/discussions/discussions-v1.json).
+
 ### `GET /api/context?project=<exact-scope>` (or `?scope=<exact-scope>`)
 
 Returns the composed context for one exact approved project scope or explicit
@@ -246,11 +280,12 @@ identical payload; idempotency prevents a duplicate record.
 
 | Status | Meaning |
 | --- | --- |
+| `200 OK` | Discussion recall or revision submission succeeded, including an identical retry. |
 | `202 Accepted` | Submission is stored and maintenance was queued. |
 | `400 Bad Request` | Query shape, JSON, or submission fields are invalid. |
 | `401 Unauthorized` | Bearer credential is absent, malformed, or unrecognized. |
 | `403 Forbidden` | Request is non-loopback, route is not allowed, or grant scope/reference checks fail. A post-write provenance denial does not prove that no record was stored. |
-| `409 Conflict` | The submission ID already exists with a different payload. |
+| `409 Conflict` | The submission ID already exists with a different payload, or the expected discussion revision is stale. |
 | `413 Content Too Large` | Context count/serialized response limit or submission body limit exceeded. Context limit responses are bodyless. |
 | `5xx` | The request failed or its response could not be completed. Retry the identical submission to resolve an uncertain outcome. |
 
@@ -268,7 +303,7 @@ records or provenance text. The integrator accepts this only for the
 experimental synthetic slice; it is not suitable for protected private
 deployment, and the API does not promise uniform nondisclosure of metadata.
 
-Restricted mode has a closed route allowlist. By default, only the two REST
+Restricted mode has a closed route allowlist. By default, only the four REST
 endpoints above and loopback `GET /health` pass the middleware. A grant can
 explicitly enable the read-only MCP opt-in below. Admin, UI/static-file, import,
 diagnostic, and other API routes are unavailable in restricted mode, even when
