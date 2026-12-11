@@ -366,6 +366,11 @@
     .controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
     .exact-scope-bar { display: flex; align-items: center; gap: 8px; }
     .exact-scope-bar input { flex: 1; font-family: var(--font-mono); font-size: 12px; }
+    .scope-maintenance { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+    .scope-maintenance form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
+    .scope-maintenance label { display: flex; flex-direction: column; gap: 4px; }
+    .scope-maintenance input { width: 100px; }
+    .scope-maintenance p { margin: 6px 0; font-size: 12px; color: var(--text-muted); }
     .stream-meta {
       display: flex;
       align-items: center;
@@ -1010,6 +1015,17 @@
             <span id="active-scope-label" class="mono"></span>
           </div>
 
+          <section id="scope-maintenance" class="scope-maintenance" aria-label="Scope maintenance" hidden>
+            <form id="tag-backfill-form">
+              <label class="field-label" for="tag-backfill-max">Maximum observations
+                <input id="tag-backfill-max" class="text-input" type="number" min="1" max="1000" step="1" value="100" required>
+              </label>
+              <button id="tag-backfill-submit" class="btn" type="submit">Backfill tags</button>
+            </form>
+            <p>Request tag suggestions for up to this many untagged Active or Disputed observations in the selected exact scope. Owner corrections are skipped. Existing tags are preserved.</p>
+            <p id="tag-backfill-status" role="status" aria-live="polite"></p>
+          </section>
+
           <div id="memory-list" class="stream-body" aria-label="Memory records"></div>
 
           <div id="memory-pager" class="pager" hidden>
@@ -1381,6 +1397,7 @@
       let inspectorCtrl = null;
       let sourcesCtrl = null;
       let searchDebounce = null;
+      let maintenanceScope = '';
 
       async function request(url, options) {
         const res = await fetch(url, options);
@@ -1643,6 +1660,11 @@
         params.set('offset', String(nextOffset));
 
         $('#active-scope-label').textContent = state.query.project ? `Scope: ${state.query.project}` : 'All Scopes';
+        $('#scope-maintenance').hidden = !state.query.project;
+        if (maintenanceScope !== state.query.project) {
+          maintenanceScope = state.query.project;
+          $('#tag-backfill-status').textContent = '';
+        }
         $('#memory-status').textContent = 'Loading records…';
         $('#memory-pager').hidden = true;
 
@@ -2607,6 +2629,30 @@
       $('#scope-filter').addEventListener('input', e => {
         state.scopeFilterText = e.target.value;
         renderScopes();
+      });
+
+      $('#tag-backfill-form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const scope = state.query.project;
+        const input = $('#tag-backfill-max');
+        if (!scope || !input.reportValidity()) return;
+        const button = $('#tag-backfill-submit');
+        const status = $('#tag-backfill-status');
+        button.disabled = true;
+        status.textContent = 'Requesting tag backfill…';
+        try {
+          const { token } = await request('/api/antiforgery');
+          const result = await request('/api/memory/tag-backfill', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
+            body: JSON.stringify({ scope, maxItems: Number(input.value) })
+          });
+          if (state.query.project === scope) status.textContent = `Tag backfill accepted for ${scope}. Run ID: ${result.runId}. Acceptance does not mean tags have been added.`;
+        } catch (err) {
+          if (state.query.project === scope) status.textContent = `Tag backfill could not be requested: ${err.message}`;
+        } finally {
+          button.disabled = false;
+        }
       });
 
       $('#all-scopes-btn').onclick = () => {

@@ -94,9 +94,19 @@ public sealed class CliSemanticCuratorAdvisor(
         IReadOnlyList<AgentMemoryRecord> pendingRecords,
         IReadOnlyList<AgentMemoryRecord> activeRecords,
         CancellationToken cancellationToken = default)
+        => (await AdviseAsync(scopeKey, MaintenanceRole.Curator, pendingRecords, activeRecords, [], cancellationToken))
+            .Assessments;
+
+    public async Task<SemanticCuratorAdvice> AdviseAsync(
+        string scopeKey,
+        MaintenanceRole role,
+        IReadOnlyList<AgentMemoryRecord> candidates,
+        IReadOnlyList<AgentMemoryRecord> activeRecords,
+        IReadOnlyList<string> scopeTags,
+        CancellationToken cancellationToken = default)
     {
-        if (!selection.Active || pendingRecords.Count == 0 || activeRecords.Count == 0)
-            return [];
+        if (!selection.Active || candidates.Count == 0 || role is not (MaintenanceRole.Curator or MaintenanceRole.TagBackfill))
+            return SemanticCuratorAdvice.Empty;
 
         var provider = selection.Provider!;
         var executable = string.IsNullOrWhiteSpace(options.Executable)
@@ -107,16 +117,19 @@ public sealed class CliSemanticCuratorAdvisor(
             logger?.LogWarning(
                 "Semantic curator advisor '{Provider}' skipped because its executable does not exist.",
                 provider);
-            return [];
+            return SemanticCuratorAdvice.Empty;
         }
 
-        var pendingBatch = pendingRecords
+        var candidateBatch = candidates
             .Where(record => string.Equals(record.Project, scopeKey, StringComparison.Ordinal))
-            .Where(record => record.Kind == AgentMemoryKind.Observation && record.Lifecycle == MemoryLifecycle.Pending)
+            .Where(record => record.Kind == AgentMemoryKind.Observation && record.Authority != MemoryAuthority.OwnerCorrection)
+            .Where(record => role == MaintenanceRole.Curator
+                ? record.Lifecycle == MemoryLifecycle.Pending
+                : record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed && record.Tags.Length == 0)
             .Take(SemanticCuratorProtocol.MaximumPendingPerPrompt)
             .ToArray();
 
-        var activeBatch = activeRecords
+        var activeBatch = (role == MaintenanceRole.Curator ? activeRecords : [])
             .Where(record => string.Equals(record.Project, scopeKey, StringComparison.Ordinal))
             .Where(record => record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed)
             .Where(record => record.Kind is AgentMemoryKind.Observation or AgentMemoryKind.Correction)
@@ -125,10 +138,10 @@ public sealed class CliSemanticCuratorAdvisor(
             .Take(Math.Clamp(options.MaxActiveContext, 1, SemanticCuratorProtocol.MaximumActiveContext))
             .ToArray();
 
-        if (pendingBatch.Length == 0 || activeBatch.Length == 0)
-            return [];
+        if (candidateBatch.Length == 0 || (activeBatch.Length == 0 && candidateBatch.All(record => record.Tags.Length > 0)))
+            return SemanticCuratorAdvice.Empty;
 
-        var prompt = SemanticCuratorProtocol.BuildPrompt(scopeKey, pendingBatch, activeBatch);
+        var prompt = SemanticCuratorProtocol.BuildPrompt(scopeKey, candidateBatch, activeBatch, scopeTags, role);
         var timeoutSeconds = Math.Clamp(options.TimeoutSeconds, 5, 180);
 
         try
@@ -145,17 +158,19 @@ public sealed class CliSemanticCuratorAdvisor(
                 ? await RunCopilotAsync(startInfo, prompt, timeoutSeconds, cancellationToken)
                 : await RunProviderAsync(startInfo, provider, prompt, timeoutSeconds, cancellationToken);
             var payload = provider == "agy" ? ExtractAgyResponse(rawOutput) : rawOutput;
-            var allowedPendingIds = pendingBatch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
+            var allowedPendingIds = candidateBatch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
+            var allowedTagIds = candidateBatch.Where(record => record.Tags.Length == 0)
+                .Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
             var allowedTargetIds = activeBatch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
             var advisorIdentity = string.IsNullOrWhiteSpace(options.Model)
                 ? $"semantic-curator:{provider}"
                 : $"semantic-curator:{provider}:{options.Model}";
 
-            return SemanticCuratorProtocol.ParseAssessments(
-                payload,
-                allowedPendingIds,
-                allowedTargetIds,
-                advisorIdentity);
+            return new SemanticCuratorAdvice(
+                role == MaintenanceRole.Curator
+                    ? SemanticCuratorProtocol.ParseAssessments(payload, allowedPendingIds, allowedTargetIds, advisorIdentity)
+                    : [],
+                SemanticCuratorProtocol.ParseTagProposals(payload, allowedTagIds, advisorIdentity));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -167,7 +182,7 @@ public sealed class CliSemanticCuratorAdvisor(
                 "Semantic curator advisor '{Provider}' failed ({Failure}); falling back to deterministic curation.",
                 provider,
                 exception.GetType().Name);
-            return [];
+            return SemanticCuratorAdvice.Empty;
         }
     }
 

@@ -37,54 +37,14 @@ public sealed class MemoryMaintenanceExecutor(
 
             var startedAtUtc = DateTimeOffset.UtcNow;
             IReadOnlyList<TrustedVerificationExamination> examinations = [];
-            IReadOnlyList<SemanticCuratorAssessment> semanticAssessments = [];
-            if (role == MaintenanceRole.Curator
+            var command = new MemoryMaintenanceCommand(
+                runId, scope.Key, role, maxItems, startedAtUtc, targetReportMemoryId);
+            var advice = SemanticCuratorAdvice.Empty;
+            if (role is MaintenanceRole.Curator or MaintenanceRole.TagBackfill
                 && semanticAdvisor is not null
                 && semanticAdvisor is not NoOpSemanticCuratorAdvisor)
             {
-                var records = await repository.GetForProjectAsync(scope.Key, cancellationToken);
-                var activeRecords = records
-                    .Where(record => string.Equals(record.Project, scope.Key, StringComparison.Ordinal))
-                    .Where(record => record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed)
-                    .Where(record => record.Kind is AgentMemoryKind.Observation or AgentMemoryKind.Correction)
-                    .ToArray();
-                if (activeRecords.Length > 0)
-                {
-                    var activeObservationTexts = activeRecords
-                        .Where(record => record.Kind == AgentMemoryKind.Observation)
-                        .Select(record => AgentMemoryFactory.CanonicalText(record.Text))
-                        .ToHashSet(StringComparer.Ordinal);
-                    var pendingObservations = records
-                        .Where(record => string.Equals(record.Project, scope.Key, StringComparison.Ordinal))
-                        .Where(record => record.Lifecycle == MemoryLifecycle.Pending
-                            && record.Kind == AgentMemoryKind.Observation
-                            && (record.ValidUntilUtc is null || record.ValidUntilUtc > startedAtUtc))
-                        .OrderBy(record => record.SubmittedAtUtc)
-                        .ThenBy(record => record.Id, StringComparer.Ordinal)
-                        .Take(maxItems)
-                        .Where(record => !activeObservationTexts.Contains(AgentMemoryFactory.CanonicalText(record.Text)))
-                        .Take(SemanticCuratorProtocol.MaximumPendingPerPrompt)
-                        .ToArray();
-                    if (pendingObservations.Length > 0)
-                    {
-                        try
-                        {
-                            semanticAssessments = await semanticAdvisor.AdviseAsync(
-                                scope.Key,
-                                pendingObservations,
-                                activeRecords,
-                                cancellationToken);
-                        }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                        {
-                            throw;
-                        }
-                        catch
-                        {
-                            semanticAssessments = [];
-                        }
-                    }
-                }
+                advice = await GetSemanticAdviceAsync(command, semanticAdvisor, cancellationToken);
             }
             else if (role == MaintenanceRole.Verifier)
             {
@@ -142,17 +102,7 @@ public sealed class MemoryMaintenanceExecutor(
             }
 
             var run = await repository.RunMaintenanceAsync(
-                new MemoryMaintenanceCommand(
-                    runId,
-                    scope.Key,
-                    role,
-                    maxItems,
-                    startedAtUtc,
-                    targetReportMemoryId),
-                planner,
-                examinations,
-                cancellationToken,
-                semanticAssessments);
+                command, planner, examinations, cancellationToken, advice.Assessments, advice.TagProposals);
             outcome = MaintenanceOutcome.Returned;
             return run;
         }
@@ -170,5 +120,93 @@ public sealed class MemoryMaintenanceExecutor(
                 _ => MaintenanceMetricRole.Other
             }, outcome, started);
         }
+    }
+
+    private async Task<SemanticCuratorAdvice> GetSemanticAdviceAsync(
+        MemoryMaintenanceCommand command,
+        ISemanticCuratorAdvisor advisor,
+        CancellationToken cancellationToken)
+    {
+        if (command.MaxItems is < 1 or > 1000)
+            throw new ArgumentOutOfRangeException(nameof(command));
+
+        var records = await repository.GetForProjectAsync(command.Project, cancellationToken);
+        var scopeTags = records
+            .Where(record => record.Kind is AgentMemoryKind.Observation or AgentMemoryKind.Correction)
+            .Where(record => record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed or MemoryLifecycle.Pending)
+            .Where(record => record.ValidUntilUtc is null || record.ValidUntilUtc > command.StartedAtUtc)
+            .OrderBy(record => record.Lifecycle == MemoryLifecycle.Pending)
+            .SelectMany(record => record.Tags)
+            .Distinct(StringComparer.Ordinal)
+            .Take(SemanticCuratorProtocol.MaximumScopeTags)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        var activeRecords = Array.Empty<AgentMemoryRecord>();
+        AgentMemoryRecord[] candidates;
+        if (command.Role == MaintenanceRole.TagBackfill)
+        {
+            candidates = MemoryMaintenancePlanner.TagBackfillCandidates(command, records)
+                .Take(command.MaxItems)
+                .ToArray();
+        }
+        else
+        {
+            activeRecords = records
+                .Where(record => record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed)
+                .Where(record => record.Kind is AgentMemoryKind.Observation or AgentMemoryKind.Correction)
+                .ToArray();
+            var activeObservationTexts = activeRecords
+                .Where(record => record.Kind == AgentMemoryKind.Observation)
+                .Select(record => AgentMemoryFactory.CanonicalText(record.Text))
+                .ToHashSet(StringComparer.Ordinal);
+            candidates = MemoryMaintenancePlanner.CuratorCandidates(command, records)
+                .Take(command.MaxItems)
+                .Where(record => record.Lifecycle == MemoryLifecycle.Pending
+                    && record.Kind == AgentMemoryKind.Observation
+                    && record.Authority != MemoryAuthority.OwnerCorrection
+                    && (record.ValidUntilUtc is null || record.ValidUntilUtc > command.StartedAtUtc)
+                    && (activeRecords.Length > 0 || record.Tags.Length == 0))
+                .Where(record => !activeObservationTexts.Contains(AgentMemoryFactory.CanonicalText(record.Text)))
+                .Take(SemanticCuratorProtocol.MaximumPendingPerPrompt)
+                .ToArray();
+        }
+
+        var assessments = new List<SemanticCuratorAssessment>();
+        var proposals = new List<SemanticCuratorTagProposal>();
+        // Leave time in the durable worker's 90-second attempt for persistence and verification.
+        // A slow sequence of prompts must not discard completed batches on every queue retry.
+        using var adviceDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        adviceDeadline.CancelAfter(TimeSpan.FromSeconds(60));
+        foreach (var batch in candidates.Chunk(SemanticCuratorProtocol.MaximumPendingPerPrompt))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (adviceDeadline.IsCancellationRequested)
+                break;
+
+            SemanticCuratorAdvice advice;
+            try
+            {
+                advice = await advisor.AdviseAsync(command.Project, command.Role, batch, activeRecords, scopeTags, adviceDeadline.Token);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) when (adviceDeadline.IsCancellationRequested)
+            {
+                break;
+            }
+            catch
+            {
+                continue;
+            }
+
+            var candidateIds = batch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
+            if (command.Role == MaintenanceRole.Curator)
+                assessments.AddRange(advice.Assessments.Where(item => candidateIds.Contains(item.PendingMemoryId)));
+            proposals.AddRange(advice.TagProposals.Where(item => candidateIds.Contains(item.MemoryId)));
+        }
+
+        return new(assessments, proposals);
     }
 }

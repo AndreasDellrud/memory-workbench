@@ -159,6 +159,7 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
     internal static async Task CompleteMaintenancePhaseAsync(
         IDocumentSession session, MemoryMaintenanceRun completed, CancellationToken cancellationToken)
     {
+        if (completed.Role is not (MaintenanceRole.Curator or MaintenanceRole.Verifier)) return;
         var prefix = completed.Role == MaintenanceRole.Curator ? "curator-" : "verifier-";
         if (!completed.Id.StartsWith(prefix, StringComparison.Ordinal)) return;
         var request = await session.LoadAsync<AcceptedMaintenanceRequest>("maintenance-" + completed.Id[prefix.Length..], cancellationToken);
@@ -168,7 +169,7 @@ public sealed class AcceptedWorkRepository(IDocumentStore store)
             var counterpartId = completed.Role == MaintenanceRole.Curator ? request.VerifierRunId : request.CuratorRunId;
             var counterpart = await session.LoadAsync<MemoryMaintenanceRun>(counterpartId, cancellationToken);
             if (counterpart?.Project == request.Project && counterpart.MaxItems == request.MaxItems
-                && counterpart.Role != completed.Role)
+                && counterpart.Role == (completed.Role == MaintenanceRole.Curator ? MaintenanceRole.Verifier : MaintenanceRole.Curator))
                 session.Store(request with { State = AcceptedWorkState.Applied });
         }
     }

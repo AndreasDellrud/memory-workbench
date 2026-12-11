@@ -111,6 +111,24 @@ public sealed class CliSemanticCuratorAdvisorTests
         Assert.False(Directory.Exists(File.ReadAllText(fixture.CliHome)));
     }
 
+    [Fact]
+    public async Task Cli_advises_on_first_observation_and_uses_existing_scope_tags()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        using var fixture = new CopilotFixture("""
+            printf '%s' '{"assessments":[],"tagProposals":[{"memoryId":"p1","tags":[" Scope-Tag ","invalid slug"],"rationale":"Matches vocabulary"}]}'
+            """);
+
+        var advice = await fixture.AdviseOnFirstObservationAsync();
+        Assert.Empty(advice.Assessments);
+        var proposal = Assert.Single(advice.TagProposals);
+        Assert.Equal("p1", proposal.MemoryId);
+        Assert.Equal(new[] { "scope-tag" }, proposal.Tags);
+        Assert.Contains("""["scope-tag"]""", File.ReadAllText(fixture.Prompt));
+    }
+
     [Theory]
     [InlineData("printf 'malformed'")]
     [InlineData("printf '%s' '{\"assessments\":[{\"pendingMemoryId\":\"p1\",\"relation\":\"Distinct\",\"rationale\":\"valid\"}]}'; exit 2")]
@@ -202,6 +220,12 @@ public sealed class CliSemanticCuratorAdvisorTests
         {
             var (pending, active) = Records();
             return advisor.AdviseAsync(active.Project, [pending], [active]);
+        }
+
+        public Task<SemanticCuratorAdvice> AdviseOnFirstObservationAsync()
+        {
+            var (pending, _) = Records();
+            return advisor.AdviseAsync(pending.Project, MaintenanceRole.Curator, [pending], [], ["scope-tag"]);
         }
 
         public void Dispose() => directory.Delete(recursive: true);
@@ -376,6 +400,128 @@ public sealed partial class MemoryMaintenanceExecutorTests
         {
             await DropSchemaAsync(connectionString, schemaName);
         }
+    }
+
+    [WorkerPostgreSqlFact]
+    public async Task Executor_persists_first_observation_tags_and_backfills_with_concurrent_addition()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")!;
+        var schemaName = $"mwb_worker_tags_{Guid.NewGuid():N}";
+        const string scope = "/synthetic/tag-worker";
+        var now = DateTimeOffset.UtcNow;
+        var planner = new MemoryMaintenancePlanner();
+
+        try
+        {
+            using var store = OpenStore(connectionString, schemaName);
+            await store.Storage.Database.ApplyAllConfiguredChangesToDatabaseAsync();
+            var repository = new AgentMemoryRepository(store);
+            using var metricsServices = new ServiceCollection().AddMetrics().BuildServiceProvider();
+            var metrics = new WorkbenchMetrics(metricsServices.GetRequiredService<IMeterFactory>());
+            var reader = new AuthorizedSyntheticVerificationEvidenceReader();
+            var baseExecutor = new MemoryMaintenanceExecutor(repository, planner, reader, metrics);
+
+            AgentMemorySubmission Submission(string id) => new()
+            {
+                SubmissionId = id,
+                Project = scope,
+                Text = $"Different observation {id}.",
+                SubmittedBy = "agent",
+                Kind = AgentMemoryKind.Observation,
+                Evidence = new MemoryEvidence { SourceType = "synthetic", SourceId = id, Locator = "turn/1" }
+            };
+
+            var initial = Submission("initial");
+            var first = (await repository.SubmitAsync(initial, now, CancellationToken.None)).Memory;
+            var firstAdvisor = new StubTagAdvisor((role, candidates, context, vocabulary) =>
+            {
+                Assert.Equal(MaintenanceRole.Curator, role);
+                Assert.Equal(first.Id, Assert.Single(candidates).Id);
+                Assert.Empty(context);
+                Assert.Empty(vocabulary);
+                return Task.FromResult(new SemanticCuratorAdvice([], [new(first.Id, ["scope-tag"], "First observation tag.", "first-advisor")]));
+            });
+            var firstExecutor = new MemoryMaintenanceExecutor(repository, planner, reader, metrics, firstAdvisor);
+            await firstExecutor.RunAsync("tags-first", scope, MaintenanceRole.Curator, 10, null, CancellationToken.None);
+            var replay = await repository.SubmitAsync(initial, now, CancellationToken.None);
+            Assert.False(replay.Created);
+            Assert.Equal(new[] { "scope-tag" }, replay.Memory.Tags);
+            await Assert.ThrowsAsync<MemorySubmissionConflictException>(() =>
+                repository.SubmitAsync(initial with { Tags = ["scope-tag"] }, now, CancellationToken.None));
+
+            var old = (await repository.SubmitAsync(Submission("old"), now.AddMinutes(1), CancellationToken.None)).Memory;
+            var newer = (await repository.SubmitAsync(Submission("newer"), now.AddMinutes(2), CancellationToken.None)).Memory;
+            await baseExecutor.RunAsync("tags-activate", scope, MaintenanceRole.Curator, 10, null, CancellationToken.None);
+            var pending = (await repository.SubmitAsync(Submission("pending"), now.AddMinutes(3), CancellationToken.None)).Memory;
+            var backfillAdvisor = new StubTagAdvisor(async (role, candidates, context, vocabulary) =>
+            {
+                Assert.Equal(MaintenanceRole.TagBackfill, role);
+                Assert.Equal(old.Id, Assert.Single(candidates).Id);
+                Assert.Empty(context);
+                Assert.Equal(new[] { "scope-tag" }, vocabulary);
+                await repository.RunMaintenanceAsync(
+                    new MemoryMaintenanceCommand("tags-rival", scope, role, 1, now),
+                    planner, [], CancellationToken.None,
+                    tagProposals: [new(old.Id, ["winner"], "Concurrent addition.", "rival-advisor")]);
+                return new(
+                    [new(old.Id, SemanticCuratorRelation.Contradicts, newer.Id, "Ignore relation.", "backfill-advisor")],
+                    [new(old.Id, ["loser"], "Stale advice.", "backfill-advisor"),
+                     new(newer.Id, ["unprompted"], "Outside budget.", "backfill-advisor"),
+                     new(pending.Id, ["unprompted"], "Outside role.", "backfill-advisor")]);
+            });
+            var executor = new MemoryMaintenanceExecutor(repository, planner, reader, metrics, backfillAdvisor);
+            var run = await executor.RunAsync("tags-backfill", scope, MaintenanceRole.TagBackfill, 1, null, CancellationToken.None);
+            Assert.Equal(0, run.ChangedItems);
+            var updated = (await repository.GetAsync(old.Id, CancellationToken.None))!;
+            Assert.Equal(new[] { "winner" }, updated.Tags);
+            Assert.Equal(MemoryLifecycle.Active, updated.Lifecycle);
+            Assert.Empty((await repository.GetAsync(newer.Id, CancellationToken.None))!.Tags);
+            Assert.Empty((await repository.GetAsync(pending.Id, CancellationToken.None))!.Tags);
+            var history = await repository.GetHistoryAsync(old.Id, CancellationToken.None);
+            var addition = Assert.Single(history, entry => entry.AddedTags is not null);
+            Assert.Equal("rival-advisor", addition.Actor);
+            Assert.Equal("TagBackfill", addition.Transition);
+            Assert.Equal(new[] { "winner" }, addition.AddedTags);
+            Assert.Contains("Concurrent addition.", addition.Reason);
+
+            var tagged = Submission("agent-tags") with { Tags = ["agent-tag"] };
+            await repository.SubmitAsync(tagged, now.AddMinutes(4), CancellationToken.None);
+            Assert.False((await repository.SubmitAsync(tagged, now, CancellationToken.None)).Created);
+            await Assert.ThrowsAsync<MemorySubmissionConflictException>(() =>
+                repository.SubmitAsync(tagged with { Tags = [] }, now, CancellationToken.None));
+
+            var brokenBackfill = new MemoryMaintenanceExecutor(repository, planner, reader, metrics,
+                new StubTagAdvisor((_, _, _, _) => throw new InvalidOperationException("Provider unavailable")));
+            var failedAdviceRun = await brokenBackfill.RunAsync(
+                "tags-fail-open", scope, MaintenanceRole.TagBackfill, 1, null, CancellationToken.None);
+            Assert.Equal(0, failedAdviceRun.ChangedItems);
+            Assert.Empty((await repository.GetAsync(newer.Id, CancellationToken.None))!.Tags);
+        }
+        finally
+        {
+            await DropSchemaAsync(connectionString, schemaName);
+        }
+    }
+
+    private sealed class StubTagAdvisor(
+        Func<MaintenanceRole, IReadOnlyList<AgentMemoryRecord>, IReadOnlyList<AgentMemoryRecord>,
+            IReadOnlyList<string>, Task<SemanticCuratorAdvice>> handler) : ISemanticCuratorAdvisor
+    {
+        public Task<IReadOnlyList<SemanticCuratorAssessment>> AdviseAsync(
+            string scopeKey,
+            IReadOnlyList<AgentMemoryRecord> pendingRecords,
+            IReadOnlyList<AgentMemoryRecord> activeRecords,
+            CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Expected role-aware semantic advice.");
+
+        public Task<SemanticCuratorAdvice> AdviseAsync(
+            string scopeKey,
+            MaintenanceRole role,
+            IReadOnlyList<AgentMemoryRecord> candidates,
+            IReadOnlyList<AgentMemoryRecord> activeRecords,
+            IReadOnlyList<string> scopeTags,
+            CancellationToken cancellationToken = default) =>
+            handler(role, candidates, activeRecords, scopeTags);
     }
 
     private sealed class StubSemanticCuratorAdvisor(

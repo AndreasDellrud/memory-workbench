@@ -1,16 +1,18 @@
 using System.Text.Json.Serialization;
 using Marten;
+using MemoryWorkbench.Core;
 using Npgsql;
 
 namespace MemoryWorkbench.Persistence;
 
-public enum DurableJobKind { Maintenance, Ingestion, Review }
+public enum DurableJobKind { Maintenance, Ingestion, Review, TagBackfill }
 
-// The job holds a reference to its authoritative PostgreSQL request or source record.
+// TargetId identifies the request, source record, or exact scope for a tag backfill.
 public sealed record DurableJob(string Id, DurableJobKind Kind, string TargetId)
 {
     [JsonPropertyName("availableAt")]
     public long AvailableAtUnixMilliseconds { get; init; }
+    public int? MaxItems { get; init; }
     public int Failures { get; init; }
 
     internal static DurableJob ForMaintenance(AcceptedMaintenanceRequest request) =>
@@ -25,6 +27,23 @@ public sealed record DurableJob(string Id, DurableJobKind Kind, string TargetId)
 
 public sealed class DurableJobQueue(IDocumentStore store)
 {
+    public async Task<string> EnqueueTagBackfillAsync(string scope, int maxItems, CancellationToken cancellationToken)
+    {
+        var scopeKey = MemoryScope.ParseExact(scope).Key;
+        if (maxItems is < 1 or > 1000)
+            throw new ArgumentOutOfRangeException(nameof(maxItems), "MaxItems must be between 1 and 1000.");
+
+        var id = $"tag-backfill-{Guid.NewGuid():N}";
+        await using var session = store.LightweightSession();
+        session.Insert(new DurableJob(id, DurableJobKind.TagBackfill, scopeKey)
+        {
+            MaxItems = maxItems,
+            AvailableAtUnixMilliseconds = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        });
+        await session.SaveChangesAsync(cancellationToken);
+        return id;
+    }
+
     // Producers hold the source or accepted-work lock when checking for a job.
     // A plain read avoids waiting on a worker that needs that same producer lock.
     internal static async Task EnqueueAsync(IDocumentSession session, DurableJob job, CancellationToken cancellationToken)

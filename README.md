@@ -86,6 +86,25 @@ offset of at most 100,000. Sort defaults to `newest` and also accepts `oldest`.
 The original `GET /api/memory?project=...` exact-scope array remains available.
 Restricted companion grants cannot call the inspection endpoints.
 
+During ordinary curation the semantic advisor can propose tags for untagged
+Pending observations, including the first observation in a scope. Its prompt
+includes up to 128 existing scope tags for reuse, prioritizing current observations
+and corrections over pending ones. The planner applies up to five distinct
+valid slugs and records the advisor, added tags and rationale in the observation
+history. Existing tags and owner corrections are preserved. When the advisor is
+disabled or fails, deterministic curation proceeds without its suggestions.
+
+To tag current, unexpired Active or Disputed observations, select an exact scope in the
+local UI and choose **Backfill tags**. The limit is 1–1,000 observations
+(default 100). Backfill sends batches of up to 12 observations within a shared
+60-second advisor budget. Completed batches can still be applied when that budget
+expires. Only an explicit backfill examines these observations for tagging.
+The equivalent operator request is `POST /api/memory/tag-backfill` with JSON
+`{ "scope": "personal", "maxItems": 100 }`. Like other scope-management
+actions, it requires loopback access and the antiforgery cookie and request token.
+A `202 Accepted` response contains the queued `runId`. Find its result in
+`GET /api/memory-maintenance/runs?scope=personal`.
+
 The local UI can move an active, unexpired observation to another exact scope or
 retire an observation with an audit reason. `POST /api/memory/{memoryId}/move`
 accepts `sourceScope`, `targetScope` and `reason`. `POST /api/memory/{memoryId}/retire`

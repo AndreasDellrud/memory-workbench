@@ -296,6 +296,95 @@ public sealed class SemanticCuratorTests
         Assert.Empty(parsed);
     }
 
+    [Fact]
+    public void Curator_tags_first_pending_observation_and_preserves_existing_tags()
+    {
+        var pending = Observation("p1", "First observation.", MemoryLifecycle.Pending);
+        var tagged = Observation("p2", "Second observation.", MemoryLifecycle.Pending) with { Tags = ["agent"] };
+        var active = Observation("a1", "Already active.", MemoryLifecycle.Active);
+        var plan = _planner.Plan(Command("tag-pending"), [pending, tagged, active],
+            tagProposals: [Proposal(pending), Proposal(tagged), Proposal(active)]);
+
+        Assert.Equal(2, plan.Transitions.Count);
+        var addition = plan.Transitions.Single(transition => transition.After.Id == pending.Id);
+        Assert.Equal(new[] { "a", "b", "c", "postgres", "runtime" }, addition.After.Tags);
+        Assert.Equal(MemoryLifecycle.Active, addition.After.Lifecycle);
+        Assert.Equal(MemoryVerification.Unverified, addition.After.Verification);
+        Assert.Equal("semantic-curator:test", addition.TagAdvisorIdentity);
+        Assert.Contains("Database and runtime.", addition.Reason);
+        Assert.Equal(new[] { "agent" }, plan.Transitions.Single(transition => transition.After.Id == tagged.Id).After.Tags);
+    }
+
+    [Fact]
+    public void Backfill_only_adds_tags_to_bounded_exact_scope_active_or_disputed_observations()
+    {
+        var disputed = Observation("a1", "Disputed.", MemoryLifecycle.Disputed) with
+        {
+            Verification = MemoryVerification.Contested,
+            LastCuratorRunId = "prior-curator",
+            LastVerifierRunId = "prior-verifier"
+        };
+        var active = Observation("a2", "Active.", MemoryLifecycle.Active);
+        var outOfBudget = Observation("a3", "Beyond budget.", MemoryLifecycle.Active);
+        var records = new[]
+        {
+            disputed, active, outOfBudget,
+            Observation("expired", "Expired.", MemoryLifecycle.Active) with { ValidUntilUtc = Now },
+            Observation("pending", "Pending.", MemoryLifecycle.Pending),
+            Observation("excluded", "Excluded.", MemoryLifecycle.Excluded),
+            Observation("owner", "Owner.", MemoryLifecycle.Active) with { Authority = MemoryAuthority.OwnerCorrection },
+            Observation("correction", "Correction.", MemoryLifecycle.Active) with { Kind = AgentMemoryKind.Correction },
+            Observation("tagged", "Tagged.", MemoryLifecycle.Active) with { Tags = ["agent"] },
+            Observation("other", "Other scope.", MemoryLifecycle.Active) with { Project = "/synthetic/other" }
+        };
+        var command = Command("backfill") with { Role = MaintenanceRole.TagBackfill, MaxItems = 2 };
+        var plan = _planner.Plan(command, records, tagProposals: records.Select(Proposal).ToArray());
+
+        Assert.Equal(new[] { disputed.Id, active.Id }, plan.Transitions.Select(transition => transition.Before.Id));
+        Assert.All(plan.Transitions, transition =>
+            Assert.Equal(transition.Before, transition.After with { Tags = transition.Before.Tags }));
+        Assert.Equal(3, plan.Run.EligibleItems);
+        Assert.Equal(2, plan.Run.ExaminedItems);
+        Assert.Equal(2, plan.Run.ChangedItems);
+        Assert.Equal(0, plan.Run.ContestedItems);
+        Assert.True(plan.Run.BudgetExhausted);
+        Assert.Empty(plan.Assessments);
+        Assert.Empty(_planner.Plan(command, records).Transitions);
+        Assert.Throws<ArgumentException>(() => _planner.Plan(
+            command with { Role = MaintenanceRole.Verifier }, records, tagProposals: [Proposal(active)]));
+        Assert.Throws<ArgumentException>(() => _planner.Plan(command, records, semanticAssessments:
+            [new(active.Id, SemanticCuratorRelation.Contradicts, disputed.Id, "Conflicting.", "test")]));
+    }
+
+    [Fact]
+    public void Protocol_filters_invalid_proposals_without_losing_valid_tags()
+    {
+        var raw = """
+            {"assessments": [{"pendingMemoryId":"p1","relation":"Distinct","rationale":"New"}],
+             "tagProposals": [
+               null,
+               {"memoryId":"p1","tags":["bad tag"],"rationale":"Invalid"},
+               {"memoryId":"p1","tags":[12, " POSTGRES ", "postgres", "bad tag", "runtime"],"rationale":"Database tags"},
+               {"memoryId":"p1","tags":["duplicate"],"rationale":"Duplicate"},
+               {"memoryId":"unknown","tags":["ignore"],"rationale":"Not prompted"},
+               {"memoryId":"p2","tags":["no-rationale"]}
+             ]}
+            """;
+        var parsed = SemanticCuratorProtocol.ParseTagProposals(raw,
+            new HashSet<string>(["p1", "p2"], StringComparer.Ordinal), "semantic-curator:test");
+
+        var proposal = Assert.Single(parsed);
+        Assert.Equal("p1", proposal.MemoryId);
+        Assert.Equal(new[] { "postgres", "runtime" }, proposal.Tags);
+        Assert.Equal("Database tags", proposal.Rationale);
+        Assert.Equal("semantic-curator:test", proposal.AdvisorIdentity);
+        Assert.Empty(SemanticCuratorProtocol.ParseTagProposals("{", new HashSet<string>(), "test"));
+    }
+
+    private static SemanticCuratorTagProposal Proposal(AgentMemoryRecord record) =>
+        new(record.Id, [" POSTGRES ", "postgres", "bad tag", "runtime", "a", "b", "c", "excess"],
+            "Database and runtime.", "semantic-curator:test");
+
     private static MemoryMaintenanceCommand Command(string runId) =>
         new(runId, "/synthetic/project", MaintenanceRole.Curator, 10, Now);
 

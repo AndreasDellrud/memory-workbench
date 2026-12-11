@@ -3,7 +3,8 @@ namespace MemoryWorkbench.Core;
 public enum MaintenanceRole
 {
     Curator,
-    Verifier
+    Verifier,
+    TagBackfill
 }
 
 public sealed record MemoryMaintenanceCommand(
@@ -17,7 +18,8 @@ public sealed record MemoryMaintenanceCommand(
 public sealed record MemoryRecordTransition(
     AgentMemoryRecord Before,
     AgentMemoryRecord After,
-    string Reason);
+    string Reason,
+    string? TagAdvisorIdentity = null);
 
 public sealed record MemoryMaintenancePlan(
     MemoryMaintenanceRun Run,
@@ -54,7 +56,8 @@ public sealed class MemoryMaintenancePlanner
         IReadOnlyList<AgentMemoryRecord> records,
         IReadOnlyList<TrustedVerificationExamination>? examinations = null,
         IReadOnlyList<MemoryVerificationAssessment>? existingAssessments = null,
-        IReadOnlyList<SemanticCuratorAssessment>? semanticAssessments = null)
+        IReadOnlyList<SemanticCuratorAssessment>? semanticAssessments = null,
+        IReadOnlyList<SemanticCuratorTagProposal>? tagProposals = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command.RunId);
         var scope = MemoryScope.Parse(command.Project);
@@ -71,7 +74,13 @@ public sealed class MemoryMaintenancePlanner
         {
             MaintenanceRole.Curator when examinations is { Count: > 0 } =>
                 throw new ArgumentException("Curator maintenance cannot apply verifier examinations.", nameof(examinations)),
-            MaintenanceRole.Curator => PlanCurator(command, records, semanticAssessments ?? []),
+            MaintenanceRole.Curator => PlanCurator(command, records, semanticAssessments ?? [], tagProposals ?? []),
+            MaintenanceRole.TagBackfill when examinations is { Count: > 0 }
+                || semanticAssessments is { Count: > 0 } =>
+                throw new ArgumentException("Tag backfill can only apply tag proposals."),
+            MaintenanceRole.TagBackfill => PlanTagBackfill(command, records, tagProposals ?? []),
+            MaintenanceRole.Verifier when tagProposals is { Count: > 0 } =>
+                throw new ArgumentException("Verifier maintenance cannot apply tag proposals.", nameof(tagProposals)),
             MaintenanceRole.Verifier when semanticAssessments is { Count: > 0 } =>
                 throw new ArgumentException("Verifier maintenance cannot apply semantic curator assessments.", nameof(semanticAssessments)),
             MaintenanceRole.Verifier => PlanVerifier(
@@ -86,21 +95,15 @@ public sealed class MemoryMaintenancePlanner
     private static MemoryMaintenancePlan PlanCurator(
         MemoryMaintenanceCommand command,
         IReadOnlyList<AgentMemoryRecord> records,
-        IReadOnlyList<SemanticCuratorAssessment> semanticAssessments)
+        IReadOnlyList<SemanticCuratorAssessment> semanticAssessments,
+        IReadOnlyList<SemanticCuratorTagProposal> tagProposals)
     {
         var working = records.ToDictionary(record => record.Id, StringComparer.Ordinal);
         var semanticByPendingId = semanticAssessments
             .GroupBy(assessment => assessment.PendingMemoryId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
-        var eligible = records
-            .Where(record => string.Equals(record.Project, command.Project, StringComparison.Ordinal))
-            .Where(record => record.Lifecycle == MemoryLifecycle.Pending
-                || record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed
-                    && record.ValidUntilUtc is { } validUntil
-                    && validUntil <= command.StartedAtUtc)
-            .OrderBy(record => record.SubmittedAtUtc)
-            .ThenBy(record => record.Id, StringComparer.Ordinal)
-            .ToArray();
+        var proposalsById = IndexTagProposals(tagProposals);
+        var eligible = CuratorCandidates(command, records).ToArray();
         var transitions = new List<MemoryRecordTransition>();
 
         foreach (var record in eligible.Take(command.MaxItems))
@@ -168,11 +171,94 @@ public sealed class MemoryMaintenancePlanner
                 }
             }
 
-            working[record.Id] = updated;
-            transitions.Add(new MemoryRecordTransition(record, updated, reason));
+            var transition = new MemoryRecordTransition(record, updated, reason);
+            if (record.Lifecycle == MemoryLifecycle.Pending && CanReceiveTags(record)
+                && updated.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed
+                && proposalsById.TryGetValue(record.Id, out var proposal))
+            {
+                transition = AddProposedTags(transition, proposal);
+            }
+
+            working[record.Id] = transition.After;
+            transitions.Add(transition);
         }
 
         return BuildPlan(command, eligible.Length, transitions, []);
+    }
+
+    public static IEnumerable<AgentMemoryRecord> CuratorCandidates(
+        MemoryMaintenanceCommand command, IEnumerable<AgentMemoryRecord> records) =>
+        records
+            .Where(record => string.Equals(record.Project, command.Project, StringComparison.Ordinal))
+            .Where(record => record.Lifecycle == MemoryLifecycle.Pending
+                || record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed
+                    && record.ValidUntilUtc is { } validUntil
+                    && validUntil <= command.StartedAtUtc)
+            .OrderBy(record => record.SubmittedAtUtc)
+            .ThenBy(record => record.Id, StringComparer.Ordinal);
+
+    public static IEnumerable<AgentMemoryRecord> TagBackfillCandidates(
+        MemoryMaintenanceCommand command, IEnumerable<AgentMemoryRecord> records) =>
+        records
+            .Where(record => string.Equals(record.Project, command.Project, StringComparison.Ordinal))
+            .Where(record => record.ValidUntilUtc is null || record.ValidUntilUtc > command.StartedAtUtc)
+            .Where(record => record.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed)
+            .Where(CanReceiveTags)
+            .OrderBy(record => record.SubmittedAtUtc)
+            .ThenBy(record => record.Id, StringComparer.Ordinal);
+
+    internal static bool CanReceiveTags(AgentMemoryRecord record) =>
+        record.Kind == AgentMemoryKind.Observation
+        && record.Authority != MemoryAuthority.OwnerCorrection
+        && record.Tags.Length == 0;
+
+    private static MemoryMaintenancePlan PlanTagBackfill(
+        MemoryMaintenanceCommand command,
+        IReadOnlyList<AgentMemoryRecord> records,
+        IReadOnlyList<SemanticCuratorTagProposal> tagProposals)
+    {
+        var proposalsById = IndexTagProposals(tagProposals);
+        var eligible = TagBackfillCandidates(command, records).ToArray();
+        var transitions = new List<MemoryRecordTransition>();
+        foreach (var record in eligible.Take(command.MaxItems))
+        {
+            if (!proposalsById.TryGetValue(record.Id, out var proposal))
+                continue;
+
+            var transition = AddProposedTags(new(record, record, string.Empty), proposal);
+            if (transition.TagAdvisorIdentity is not null)
+                transitions.Add(transition);
+        }
+
+        return BuildPlan(command, eligible.Length, transitions, []);
+    }
+
+    private static Dictionary<string, SemanticCuratorTagProposal> IndexTagProposals(
+        IReadOnlyList<SemanticCuratorTagProposal> proposals) =>
+        proposals.Where(proposal => !string.IsNullOrWhiteSpace(proposal.MemoryId))
+            .GroupBy(proposal => proposal.MemoryId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+
+    private static MemoryRecordTransition AddProposedTags(
+        MemoryRecordTransition transition, SemanticCuratorTagProposal proposal)
+    {
+        if (proposal.Tags is null || string.IsNullOrWhiteSpace(proposal.AdvisorIdentity)
+            || string.IsNullOrWhiteSpace(proposal.Rationale))
+            return transition;
+
+        var tags = MemoryTags.NormalizeProposals(proposal.Tags);
+        if (tags.Length == 0)
+            return transition;
+
+        var rationale = proposal.Rationale.Trim();
+        rationale = rationale[..Math.Min(rationale.Length, SemanticCuratorProtocol.MaximumRationaleChars)];
+        var tagReason = $"Tags added by {proposal.AdvisorIdentity}: {rationale}";
+        return transition with
+        {
+            After = transition.After with { Tags = tags },
+            Reason = string.IsNullOrEmpty(transition.Reason) ? tagReason : $"{transition.Reason} {tagReason}",
+            TagAdvisorIdentity = proposal.AdvisorIdentity
+        };
     }
 
     private static bool TryCurateSemanticObservation(
@@ -688,9 +774,9 @@ public sealed class MemoryMaintenancePlanner
             DuplicateItems = transitions.Count(transition => transition.After.Lifecycle == MemoryLifecycle.Duplicate),
             ExcludedItems = transitions.Count(transition => transition.After.Lifecycle == MemoryLifecycle.Excluded),
             StaleItems = transitions.Count(transition => transition.After.Lifecycle == MemoryLifecycle.Stale),
-            SupportedItems = transitions.Count(transition => transition.After.Verification == MemoryVerification.Supported),
-            RefutedItems = transitions.Count(transition => transition.After.Verification == MemoryVerification.Refuted),
-            ContestedItems = transitions.Count(transition => transition.After.Verification == MemoryVerification.Contested),
+            SupportedItems = command.Role == MaintenanceRole.TagBackfill ? 0 : transitions.Count(transition => transition.After.Verification == MemoryVerification.Supported),
+            RefutedItems = command.Role == MaintenanceRole.TagBackfill ? 0 : transitions.Count(transition => transition.After.Verification == MemoryVerification.Refuted),
+            ContestedItems = command.Role == MaintenanceRole.TagBackfill ? 0 : transitions.Count(transition => transition.After.Verification == MemoryVerification.Contested),
             UnsupportedItems = transitions.Count(transition =>
                 transition.After.LastVerifierRunId == command.RunId
                 && transition.After.Verification == MemoryVerification.Unverified

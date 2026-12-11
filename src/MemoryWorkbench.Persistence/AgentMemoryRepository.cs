@@ -18,7 +18,17 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         var existing = await session.LoadAsync<AgentMemoryRecord>(memory.Id, cancellationToken);
         if (existing is not null)
         {
-            if (!SameSubmission(existing, memory))
+            var originalTags = existing.Tags;
+            if (existing.Tags.Length > 0)
+            {
+                // A tag addition is only possible on a previously untagged record.
+                var hasTagAddition = await session.Query<MemoryHistoryEntry>()
+                    .AnyAsync(entry => entry.MemoryId == existing.Id && entry.AddedTags != null, cancellationToken);
+                if (hasTagAddition)
+                    originalTags = [];
+            }
+
+            if (!SameSubmission(existing, memory, originalTags))
             {
                 throw new MemorySubmissionConflictException(submission.SubmissionId);
             }
@@ -197,7 +207,8 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         MemoryMaintenancePlanner planner,
         IReadOnlyList<TrustedVerificationExamination> examinations,
         CancellationToken cancellationToken,
-        IReadOnlyList<SemanticCuratorAssessment>? semanticAssessments = null)
+        IReadOnlyList<SemanticCuratorAssessment>? semanticAssessments = null,
+        IReadOnlyList<SemanticCuratorTagProposal>? tagProposals = null)
     {
         var scope = MemoryScope.Parse(command.Project);
         command = command with { Project = scope.Key };
@@ -206,7 +217,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
 
         for (var attempt = 1; attempt <= maximumAttempts; attempt++)
         {
-            await using var session = store.LightweightSession();
+            await using var session = store.IdentitySession();
             await AcceptedWorkRepository.BeginCaptureAsync(session, cancellationToken);
             var existingRun = await session.LoadAsync<MemoryMaintenanceRun>(command.RunId, cancellationToken);
             if (existingRun is not null)
@@ -226,7 +237,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                     .ThenBy(assessment => assessment.Id)
                     .ToListAsync(cancellationToken)
                 : [];
-            var plan = planner.Plan(command, records, examinations, existingAssessments, semanticAssessments);
+            var plan = planner.Plan(command, records, examinations, existingAssessments, semanticAssessments, tagProposals);
             var completedRun = plan.Run with { CompletedAtUtc = DateTimeOffset.UtcNow };
 
             for (var index = 0; index < plan.Transitions.Count; index++)
@@ -237,10 +248,13 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                     $"{command.RunId}:{index:D4}:{transition.After.Id}",
                     transition.After,
                     command.RunId,
-                    command.Role.ToString(),
+                    transition.TagAdvisorIdentity ?? command.Role.ToString(),
                     command.Role.ToString(),
                     transition.Reason,
-                    completedRun.CompletedAtUtc));
+                    completedRun.CompletedAtUtc) with
+                {
+                    AddedTags = transition.TagAdvisorIdentity is null ? null : transition.After.Tags
+                });
             }
 
             foreach (var assessment in plan.Assessments)
@@ -249,7 +263,8 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             }
 
             session.Store(completedRun);
-            await AcceptedWorkRepository.CompleteMaintenancePhaseAsync(session, completedRun, cancellationToken);
+            if (command.Role is MaintenanceRole.Curator or MaintenanceRole.Verifier)
+                await AcceptedWorkRepository.CompleteMaintenancePhaseAsync(session, completedRun, cancellationToken);
             try
             {
                 await session.SaveChangesAsync(cancellationToken);
@@ -347,7 +362,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         var existing = await session.LoadAsync<AgentMemoryRecord>(ownerCorrection.Id, cancellationToken);
         if (existing is not null)
         {
-            if (!SameSubmission(existing, ownerCorrection))
+            if (!SameSubmission(existing, ownerCorrection, existing.Tags))
             {
                 throw new MemorySubmissionConflictException(correction.SubmissionId);
             }
@@ -415,7 +430,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             Verification = memory.Verification
         };
 
-    private static bool SameSubmission(AgentMemoryRecord left, AgentMemoryRecord right) =>
+    private static bool SameSubmission(AgentMemoryRecord left, AgentMemoryRecord right, string[] originalTags) =>
         string.Equals(left.SubmissionId, right.SubmissionId, StringComparison.Ordinal)
         && string.Equals(left.Project, right.Project, StringComparison.Ordinal)
         && string.Equals(left.Text, right.Text, StringComparison.Ordinal)
@@ -423,7 +438,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         && left.Kind == right.Kind
         && left.Authority == right.Authority
         && Equals(left.Evidence, right.Evidence)
-        && left.Tags.SequenceEqual(right.Tags, StringComparer.Ordinal)
+        && originalTags.SequenceEqual(right.Tags, StringComparer.Ordinal)
         && string.Equals(left.Uncertainty, right.Uncertainty, StringComparison.Ordinal)
         && string.Equals(left.RelatedMemoryId, right.RelatedMemoryId, StringComparison.Ordinal)
         && left.VerificationOutcome == right.VerificationOutcome

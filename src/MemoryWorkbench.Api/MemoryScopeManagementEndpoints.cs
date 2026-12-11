@@ -9,6 +9,22 @@ internal static class MemoryScopeManagementEndpoints
 {
     public static void MapMemoryScopeManagement(this WebApplication app)
     {
+        app.MapPost("/api/memory/tag-backfill", async (
+            TagBackfillRequest request,
+            DurableJobQueue queue,
+            CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                var runId = await queue.EnqueueTagBackfillAsync(request.Scope, request.MaxItems, cancellationToken);
+                return Results.Accepted($"/api/memory-maintenance/runs?scope={Uri.EscapeDataString(request.Scope)}", new { runId });
+            }
+            catch (ArgumentException exception)
+            {
+                return Results.BadRequest(new { error = exception.Message });
+            }
+        }).AddEndpointFilter(ValidateLocalOperatorAsync);
+
         var group = app.MapGroup("/api/memory/{memoryId}").AddEndpointFilter(ValidateLocalOperatorAsync);
         group.MapPost("/move", (string memoryId, MoveRequest request, AgentMemoryRepository repository,
             CancellationToken cancellationToken) => ApplyAsync(
@@ -71,6 +87,8 @@ internal static class MemoryScopeManagementEndpoints
             return Results.Conflict(new { error = exception.Message });
         }
     }
+
+    private sealed record TagBackfillRequest(string Scope, int MaxItems = AgentMemorySubmissionCoordinator.DefaultMaintenanceBudget);
 
     private sealed record MoveRequest(
         string? SourceScope, string? SourceScopeKind,
