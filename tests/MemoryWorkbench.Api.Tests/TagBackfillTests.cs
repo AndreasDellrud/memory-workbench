@@ -15,6 +15,23 @@ namespace MemoryWorkbench.Api.Tests;
 
 public sealed partial class CompanionAccessTests
 {
+    [Theory]
+    [InlineData("localhost", "*", true)]
+    [InlineData("memory.localhost", "*", true)]
+    [InlineData("127.0.0.1", "*", true)]
+    [InlineData("[::1]", "*", true)]
+    [InlineData("memory.dev", "*", false)]
+    [InlineData("memory.dev", "localhost;*.localhost;*.dev;127.0.0.1;[::1]", true)]
+    [InlineData("memory.dev", "memory.dev", true)]
+    [InlineData("dev", "localhost;*.dev", false)]
+    [InlineData(".dev", "localhost;*.dev", false)]
+    [InlineData("evil.example", "localhost;*.localhost;*.dev;127.0.0.1;[::1]", false)]
+    public void Local_operator_host_allows_loopback_and_explicit_allowed_hosts_only(
+        string host, string allowedHosts, bool expected)
+    {
+        Assert.Equal(expected, MemoryScopeManagementEndpoints.IsAllowedOperatorHost(host, allowedHosts));
+    }
+
     [PostgreSqlFact]
     public async Task Tag_backfill_persists_bounded_request_and_runs_it_after_restart_in_exact_scope()
     {

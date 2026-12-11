@@ -43,9 +43,8 @@ internal static class MemoryScopeManagementEndpoints
         var context = invocation.HttpContext;
         context.Response.Headers.CacheControl = "no-store";
         var host = context.Request.Host.Host.Trim('[', ']').TrimEnd('.');
-        var localHost = host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-            || (host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) && host.Length > ".localhost".Length)
-            || IPAddress.TryParse(host, out var hostAddress) && IsLoopback(hostAddress);
+        var allowedHosts = context.RequestServices.GetRequiredService<IConfiguration>()["AllowedHosts"];
+        var localHost = IsAllowedOperatorHost(host, allowedHosts);
         if (context.RequestServices.GetRequiredService<CompanionAccess>().Restricted
             || !localHost || !IsLoopback(context.Connection.RemoteIpAddress))
             return Results.StatusCode(StatusCodes.Status403Forbidden);
@@ -61,6 +60,43 @@ internal static class MemoryScopeManagementEndpoints
 
     private static bool IsLoopback(IPAddress? address) => address is not null
         && IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
+
+    internal static bool IsAllowedOperatorHost(string rawHost, string? allowedHosts)
+    {
+        var host = rawHost.Trim().Trim('[', ']').TrimEnd('.');
+        if (string.IsNullOrEmpty(host))
+            return false;
+
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase) && host.Length > ".localhost".Length)
+            || (IPAddress.TryParse(host, out var hostAddress) && IsLoopback(hostAddress)))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(allowedHosts))
+            return false;
+
+        foreach (var rawEntry in allowedHosts.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var entry = rawEntry.Trim('[', ']').TrimEnd('.');
+            if (string.IsNullOrEmpty(entry) || entry == "*")
+                continue;
+
+            if (entry.StartsWith("*.", StringComparison.Ordinal))
+            {
+                var suffix = entry[1..]; // includes leading '.'
+                if (host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && host.Length > suffix.Length)
+                    return true;
+            }
+            else if (host.Equals(entry, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static async Task<IResult> ApplyAsync(
         string memoryId, Func<MemoryScopeChange> parse, AgentMemoryRepository repository,

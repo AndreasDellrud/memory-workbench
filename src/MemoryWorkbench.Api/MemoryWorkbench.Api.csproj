@@ -11,5 +11,6 @@
     <EmbeddedResource Include="../../fixtures/verification/authorized-synthetic-evidence.json"
                       Link="Verification/authorized-synthetic-evidence.json"
                       LogicalName="MemoryWorkbench.Api.Jobs.Verification.authorized-synthetic-evidence.json" />
+    <InternalsVisibleTo Include="MemoryWorkbench.Api.Tests" />
   </ItemGroup>
 </Project>
