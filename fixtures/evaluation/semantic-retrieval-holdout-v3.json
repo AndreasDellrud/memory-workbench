@@ -1,0 +1,45 @@
+{
+  "protocol": {
+    "provenance": "Synthetic records and queries independently written before evaluation. No query or label is used to configure the provider or ranker.",
+    "arms": "Actual restricted POST /api/discussions/recall with limit=1 on identical discussion revisions, with local provider enabled or disabled. An emitted citation is the returned current discussion thread. Empty gold means abstention. A separate controlled case checks same-project unauthorized source exclusion and wrong-project denial. The historical fixture row is seeded as revision 1 of the revised thread.",
+    "metrics": "Report each arm's top citation and elapsed milliseconds per case, top-1 recall over gold-bearing cases, citation precision over emitted citations, false citations over no-gold cases, and nearest-rank p50 and p95. Report categories independently. Provider request count, process CPU, and peak working set describe the harness, not a production workload.",
+    "qualityGate": "The final local-provider policy must recover at least one additional paraphrase across the three frozen fixtures, preserve all direct hits, emit no incorrect citation on any case, and preserve scope and source permissions, revised lifecycle, and lexical-only output during outage. Publish failures as observed."
+  },
+  "documents": [
+    {"id": "cold", "project": "dispatch", "text": "Ship frozen specimens in insulated foam boxes with dry ice pellets."},
+    {"id": "ink", "project": "dispatch", "text": "Use cyan ink to mark the alignment crosses on each printing proof."},
+    {"id": "lens", "project": "dispatch", "text": "The telescope mirror cap must be fastened when the observatory is unattended."},
+    {"id": "invoice", "project": "dispatch", "text": "Pay the contractor in three installments once the architect signs the completion certificates."},
+    {"id": "network", "project": "dispatch", "text": "Configure automatic address leases in the dynamic host configuration protocol service."},
+    {"id": "radio", "project": "dispatch", "text": "Very high frequency marine radio is kept in the wheelhouse beside the compass."},
+    {"id": "light", "project": "dispatch", "text": "An astronomical clock switches on the courtyard lanterns at sunset."},
+    {"id": "luggage", "project": "dispatch", "text": "Unclaimed suitcases get stored in the locked arrivals baggage room for a month."},
+    {"id": "scanner", "project": "dispatch", "text": "The barcode scanner reads product labels for stocktaking in the warehouse."},
+    {"id": "drinks", "project": "dispatch", "text": "Hot chocolate and peppermint tea are served from the blue thermos."},
+    {"id": "revised", "project": "dispatch", "text": "Friday orientation begins at the north pier."},
+    {"id": "stale", "project": "dispatch", "text": "Friday orientation begins at the engine shed.", "historical": true},
+    {"id": "fungus", "project": "archive", "text": "Fungal identification cards use purple border stickers."}
+  ],
+  "cases": [
+    {"id": "direct-ink", "category": "direct", "project": "dispatch", "query": "cyan ink", "gold": "ink"},
+    {"id": "direct-lens", "category": "direct", "project": "dispatch", "query": "telescope mirror cap", "gold": "lens"},
+    {"id": "direct-drinks", "category": "direct", "project": "dispatch", "query": "peppermint tea", "gold": "drinks"},
+    {"id": "paraphrase-cold", "category": "paraphrase", "project": "dispatch", "query": "Use polystyrene containers and solid carbon dioxide to transport chilled samples", "gold": "cold"},
+    {"id": "paraphrase-invoice", "category": "paraphrase", "project": "dispatch", "query": "Release staged payments to the builder after the designer approves finished work", "gold": "invoice"},
+    {"id": "paraphrase-light", "category": "paraphrase", "project": "dispatch", "query": "A solar timer turns the outdoor lamps on at dusk", "gold": "light"},
+    {"id": "paraphrase-luggage", "category": "paraphrase", "project": "dispatch", "query": "Left-behind luggage is held under lock in the airport reclaim area", "gold": "luggage"},
+    {"id": "paraphrase-scanner", "category": "paraphrase", "project": "dispatch", "query": "An optical code reader counts inventory at the depot", "gold": "scanner"},
+    {"id": "paraphrase-lens", "category": "paraphrase", "project": "dispatch", "query": "Fit the protective cover over the reflector before leaving the dome empty", "gold": "lens"},
+    {"id": "acronym-network", "category": "acronym", "project": "dispatch", "query": "DHCP", "gold": "network"},
+    {"id": "acronym-radio", "category": "acronym", "project": "dispatch", "query": "VHF marine transceiver", "gold": "radio"},
+    {"id": "revision-current", "category": "revision", "project": "dispatch", "query": "north pier", "gold": "revised"},
+    {"id": "revision-historical", "category": "revision", "project": "dispatch", "query": "engine shed", "gold": null},
+    {"id": "out-of-scope", "category": "scope", "project": "dispatch", "query": "fungal identification cards", "gold": null},
+    {"id": "in-scope", "category": "scope", "project": "archive", "query": "fungal identification cards", "gold": "fungus"},
+    {"id": "unrelated-thermos", "category": "unrelated", "project": "dispatch", "query": "What safety tests apply to the vacuum seal of a stainless steel thermos?", "gold": null},
+    {"id": "unrelated-lanterns", "category": "unrelated", "project": "dispatch", "query": "Replacement glass panes for the courtyard gas lanterns", "gold": null},
+    {"id": "unrelated-luggage", "category": "unrelated", "project": "dispatch", "query": "How much are the airline fees for oversized suitcases?", "gold": null},
+    {"id": "unrelated-dry-ice", "category": "unrelated", "project": "dispatch", "query": "How much does dry ice fog machine rental cost for stage shows?", "gold": null},
+    {"id": "unrelated-remote", "category": "unrelated", "project": "dispatch", "query": "Admission requirements for an advanced welding qualification", "gold": null}
+  ]
+}

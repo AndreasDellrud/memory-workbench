@@ -1,0 +1,39 @@
+{
+  "protocol": {
+    "provenance": "Synthetic records and queries independently written before evaluation. No query or label is used to configure the provider or ranker.",
+    "arms": "Actual restricted POST /api/discussions/recall with limit=1 on identical discussion revisions, with local provider enabled or disabled. An emitted citation is the returned current discussion thread. Empty gold means abstention. A separate controlled case checks same-project unauthorized source exclusion and wrong-project denial. The historical fixture row is seeded as revision 1 of the revised thread.",
+    "metrics": "Report each arm's top citation and elapsed milliseconds per case, top-1 recall over gold-bearing cases, citation precision over emitted citations, false citations over no-gold cases, and nearest-rank p50 and p95. Report categories independently. Provider request count, process CPU, and peak working set describe the harness, not a production workload.",
+    "qualityGate": "Local provider must recover at least one additional paraphrase or acronym, must not lose any direct-hit case, must emit no additional false citations on no-gold cases, and must preserve scope and source permissions, revised lifecycle, and lexical-only output during outage. Publish failures as observed."
+  },
+  "documents": [
+    { "id": "kiln", "project": "workshop", "text": "Let the pottery oven cool completely before opening the hatch, or the bowls may crack." },
+    { "id": "rain", "project": "workshop", "text": "Drain the rooftop cistern before the first freeze to prevent ruptured pipes." },
+    { "id": "access", "project": "workshop", "text": "Time-based one-time passwords are required to sign into the volunteer rota." },
+    { "id": "air", "project": "workshop", "text": "The heating, ventilation and air conditioning filters are changed every quarter." },
+    { "id": "linen", "project": "workshop", "text": "The linen inventory lists twelve white tablecloths in the maple cabinet." },
+    { "id": "books", "project": "workshop", "text": "Book donations go to the wheeled cart inside the east entrance." },
+    { "id": "revised", "project": "workshop", "text": "Rehearsal bookings use the navy ledger beside the stage." },
+    { "id": "stale", "project": "workshop", "text": "Reserve the rehearsal room in the red register.", "historical": true },
+    { "id": "external", "project": "workshop-other", "text": "Orchid shipments require a humidity logger." },
+    { "id": "acoustics", "project": "workshop", "text": "Curtains and rugs dampen echoes in the upstairs rehearsal room." },
+    { "id": "bird", "project": "workshop", "text": "The garden club reuses empty jars to hold sunflower seeds for finches." },
+    { "id": "parcel", "project": "workshop", "text": "Unclaimed parcels are collected from the lobby by the evening caretaker." }
+  ],
+  "cases": [
+    { "id": "direct-linen", "category": "direct", "project": "workshop", "query": "white tablecloths", "gold": "linen" },
+    { "id": "direct-books", "category": "direct", "project": "workshop", "query": "book donations", "gold": "books" },
+    { "id": "direct-parcels", "category": "direct", "project": "workshop", "query": "unclaimed parcels", "gold": "parcel" },
+    { "id": "paraphrase-kiln", "category": "paraphrase", "project": "workshop", "query": "Opening a hot ceramic kiln can break the dishes", "gold": "kiln" },
+    { "id": "paraphrase-rain", "category": "paraphrase", "project": "workshop", "query": "Empty the rainwater tank ahead of winter so plumbing does not burst", "gold": "rain" },
+    { "id": "paraphrase-acoustics", "category": "paraphrase", "project": "workshop", "query": "Which textiles absorb reverberation in the practice studio?", "gold": "acoustics" },
+    { "id": "acronym-access", "category": "acronym", "project": "workshop", "query": "TOTP", "gold": "access" },
+    { "id": "acronym-air", "category": "acronym", "project": "workshop", "query": "HVAC", "gold": "air" },
+    { "id": "revision-current", "category": "revision", "project": "workshop", "query": "rehearsal bookings", "gold": "revised" },
+    { "id": "revision-historical", "category": "revision", "project": "workshop", "query": "red register", "gold": null },
+    { "id": "out-of-scope", "category": "scope", "project": "workshop", "query": "orchid humidity logger", "gold": null },
+    { "id": "in-scope", "category": "scope", "project": "workshop-other", "query": "orchid humidity logger", "gold": "external" },
+    { "id": "unrelated-telescope", "category": "unrelated", "project": "workshop", "query": "spectroscopic calibration for a galactic survey", "gold": null },
+    { "id": "unrelated-distractor", "category": "unrelated", "project": "workshop", "query": "sunflower seed allergies and anaphylaxis treatment", "gold": null },
+    { "id": "unrelated-generic", "category": "unrelated", "project": "workshop", "query": "bank overdraft interest calculation", "gold": null }
+  ]
+}

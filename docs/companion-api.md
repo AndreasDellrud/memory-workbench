@@ -229,6 +229,37 @@ abstention. If the highest-ranked match alone exceeds the byte budget,
 recall returns HTTP 413. The producer and consumer can use
 the [synthetic v1 fixture](../fixtures/discussions/discussions-v1.json).
 
+Restricted hosts can opt into local semantic recall by setting both
+`DiscussionRecall:Embedding:PythonExecutable` and
+`DiscussionRecall:Embedding:ModelDirectory` to absolute paths. The executable
+must be a trusted Python installation with Model2Vec, safetensors and tokenizers.
+The directory must contain the local 256-dimensional Potion model weights,
+tokenizer and configuration. The default is PostgreSQL lexical recall.
+
+Lexical matches take priority. When a result slot remains and the grant covers
+at most 32 current heads in the requested scope, the host can encode the query
+and their summaries in a local batch. The host admits semantic matches with
+cosine similarity of at least 0.50 and checks the current revisions again
+before returning them.
+Each batch loads the configured snapshot afresh. Use an immutable model
+directory so that its tokenizer and weights are updated together. Larger
+candidate sets, a busy or unavailable encoder, and a timed-out batch use
+lexical results. This path requires no PostgreSQL vector extension.
+
+The cached `minishlab/potion-code-16M-v2` snapshot `e9d2a44` failed the
+synthetic evaluation's zero-false-citation gate. Across 55 cases, lexical
+recall returned 15 correct citations out of 15 and hybrid returned 16 out of
+17. The extra correct result linked a dusk-lighting paraphrase to an
+astronomical clock. The false result linked orchestra tuning to a fundraising
+performance. Semantic recall is experimental and disabled by default.
+
+To reproduce the comparison, set `MEMORY_WORKBENCH_TEST_DATABASE` to a
+disposable PostgreSQL database and set `MEMORY_WORKBENCH_TEST_EMBEDDING_PYTHON`
+and `MEMORY_WORKBENCH_TEST_EMBEDDING_MODEL` to the trusted local paths. Run
+`dotnet test tests/MemoryWorkbench.Api.Tests --filter FullyQualifiedName~Evaluate_semantic_discussion_recall_holdout --logger "console;verbosity=detailed"`.
+The test reports both arms for each frozen fixture and fails when the quality
+gate is missed.
+
 ### `GET /api/context?project=<exact-scope>` (or `?scope=<exact-scope>`)
 
 Returns the composed context for one exact approved project scope or explicit

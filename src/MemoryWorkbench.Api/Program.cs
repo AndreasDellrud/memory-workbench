@@ -18,6 +18,13 @@ builder.AddWorkbenchMetrics();
 var companionAccess = new CompanionAccess(builder.Configuration);
 builder.AddNpgsqlDataSource("workbench");
 builder.Services.AddWorkbenchPersistence();
+var discussionEmbedding = builder.Configuration.GetSection("DiscussionRecall:Embedding");
+if (companionAccess.Restricted
+    && discussionEmbedding["PythonExecutable"] is { } python && Path.IsPathFullyQualified(python)
+    && discussionEmbedding["ModelDirectory"] is { } model && Path.IsPathFullyQualified(model))
+{
+    builder.Services.AddSingleton<ILocalEmbeddingProvider>(new LocalPotionEmbeddingProvider(python, model));
+}
 builder.Services.AddSingleton<SourceParserDispatcher>();
 builder.Services.AddSingleton<HandoffComposer>();
 builder.Services.AddSingleton<ProjectContextComposer>();

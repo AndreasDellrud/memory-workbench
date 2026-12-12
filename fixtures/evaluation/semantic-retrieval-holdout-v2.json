@@ -1,0 +1,48 @@
+{
+  "protocol": {
+    "provenance": "Synthetic records and queries independently written before evaluation. No query or label is used to configure the provider or ranker.",
+    "arms": "Actual restricted POST /api/discussions/recall with limit=1 on identical discussion revisions, with local provider enabled or disabled. An emitted citation is the returned current discussion thread. Empty gold means abstention. A separate controlled case checks same-project unauthorized source exclusion and wrong-project denial. The historical fixture row is seeded as revision 1 of the revised thread.",
+    "metrics": "Report each arm's top citation and elapsed milliseconds per case, top-1 recall over gold-bearing cases, citation precision over emitted citations, false citations over no-gold cases, and nearest-rank p50 and p95. Report categories independently. Provider request count, process CPU, and peak working set describe the harness, not a production workload.",
+    "qualityGate": "Local provider must recover at least one additional paraphrase or acronym, must not lose any direct-hit case, must emit no additional false citations on no-gold cases, and must preserve scope and source permissions, revised lifecycle, and lexical-only output during outage. Publish failures as observed."
+  },
+  "documents": [
+    {"id": "battery", "project": "garage", "text": "Store the spare lead-acid accumulator upright on the bottom shelf."},
+    {"id": "glass", "project": "garage", "text": "Wrap fragile glassware in bubble wrap before putting it into the delivery van."},
+    {"id": "radar", "project": "garage", "text": "The radar display loses nautical range when its brightness is set to minimum."},
+    {"id": "valve", "project": "garage", "text": "Close the gas shutoff valve before servicing the boiler burner."},
+    {"id": "slopes", "project": "garage", "text": "The crew installed handrails beside inclined walkways to help visitors keep their balance."},
+    {"id": "mouse", "project": "garage", "text": "A wildlife camera captured mice squeezing through the pantry vent at dusk."},
+    {"id": "clamp", "project": "garage", "text": "Use a locking clamp to secure the bicycle frame during wheel alignment."},
+    {"id": "water", "project": "garage", "text": "A dehumidifier collects excess moisture next to the basement laundry racks."},
+    {"id": "maps", "project": "garage", "text": "Trail maps are printed on waterproof paper at the visitor center."},
+    {"id": "pwm", "project": "garage", "text": "Pulse-width modulation controls the speed of the exhaust fan motor."},
+    {"id": "ups", "project": "garage", "text": "The uninterruptible power supply keeps the ticket kiosk running during short blackouts."},
+    {"id": "gps", "project": "garage", "text": "The global positioning system receiver logs the location of each buoy."},
+    {"id": "revised", "project": "garage", "text": "Tuesday workshops take place in the stone annex."},
+    {"id": "stale", "project": "garage", "text": "Tuesday workshops take place in the cedar cabin.", "historical": true},
+    {"id": "bees", "project": "garden", "text": "Inspection sheets for beehives list the queen marking color."},
+    {"id": "orchestra", "project": "garage", "text": "The orchestra hired a cellist for the spring fundraising concert."}
+  ],
+  "cases": [
+    {"id": "direct-glass", "category": "direct", "project": "garage", "query": "fragile glassware", "gold": "glass"},
+    {"id": "direct-bike", "category": "direct", "project": "garage", "query": "bicycle frame", "gold": "clamp"},
+    {"id": "direct-orchestra", "category": "direct", "project": "garage", "query": "fundraising concert", "gold": "orchestra"},
+    {"id": "paraphrase-battery", "category": "paraphrase", "project": "garage", "query": "Where should the extra car battery stand?", "gold": "battery"},
+    {"id": "paraphrase-valve", "category": "paraphrase", "project": "garage", "query": "Isolate the fuel before repairing the furnace", "gold": "valve"},
+    {"id": "paraphrase-slopes", "category": "paraphrase", "project": "garage", "query": "Support bars along ramps prevent guests from slipping", "gold": "slopes"},
+    {"id": "paraphrase-mouse", "category": "paraphrase", "project": "garage", "query": "A trailcam recorded rodents entering the food cupboard through an air duct", "gold": "mouse"},
+    {"id": "paraphrase-water", "category": "paraphrase", "project": "garage", "query": "The cellar dryer removes humidity from the area for hanging clothes", "gold": "water"},
+    {"id": "paraphrase-maps", "category": "paraphrase", "project": "garage", "query": "Hikers can get water-resistant route charts at the information desk", "gold": "maps"},
+    {"id": "acronym-pwm", "category": "acronym", "project": "garage", "query": "PWM", "gold": "pwm"},
+    {"id": "acronym-ups", "category": "acronym", "project": "garage", "query": "UPS power backup", "gold": "ups"},
+    {"id": "acronym-gps", "category": "acronym", "project": "garage", "query": "GPS geolocation", "gold": "gps"},
+    {"id": "revision-current", "category": "revision", "project": "garage", "query": "stone annex", "gold": "revised"},
+    {"id": "revision-historical", "category": "revision", "project": "garage", "query": "cedar cabin", "gold": null},
+    {"id": "out-of-scope", "category": "scope", "project": "garage", "query": "queen marking color", "gold": null},
+    {"id": "in-scope", "category": "scope", "project": "garden", "query": "queen marking color", "gold": "bees"},
+    {"id": "unrelated-glass-recycling", "category": "unrelated", "project": "garage", "query": "What is the municipal glass bottle recycling schedule?", "gold": null},
+    {"id": "unrelated-orchestra-pitch", "category": "unrelated", "project": "garage", "query": "How do orchestra musicians tune to concert pitch?", "gold": null},
+    {"id": "unrelated-visually-adjacent", "category": "unrelated", "project": "garage", "query": "How do radar weather alerts predict hailstorms?", "gold": null},
+    {"id": "unrelated-remote", "category": "unrelated", "project": "garage", "query": "Valuation of subordinated corporate bonds", "gold": null}
+  ]
+}
