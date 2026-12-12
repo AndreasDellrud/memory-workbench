@@ -23,7 +23,7 @@ if (companionAccess.Restricted
     && discussionEmbedding["PythonExecutable"] is { } python && Path.IsPathFullyQualified(python)
     && discussionEmbedding["ModelDirectory"] is { } model && Path.IsPathFullyQualified(model))
 {
-    builder.Services.AddSingleton<ILocalEmbeddingProvider>(new LocalPotionEmbeddingProvider(python, model));
+    builder.Services.AddSingleton<ILocalEmbeddingProvider>(_ => new LocalEmbeddingProvider(python, model));
 }
 builder.Services.AddSingleton<SourceParserDispatcher>();
 builder.Services.AddSingleton<HandoffComposer>();

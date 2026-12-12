@@ -1,0 +1,199 @@
+{
+  "protocol": {
+    "provenance": "Synthetic independent blind evaluation authored from the harness schema before seeing candidate behavior.",
+    "arms": [
+      "lexical",
+      "hybrid"
+    ],
+    "metrics": [
+      "precision",
+      "top-1 recall",
+      "false citations",
+      "latency"
+    ],
+    "qualityGate": "Keep all direct, scope and revision expectations, zero wrong citations, zero unavailable calls and at least one additional paraphrase on this fixture independently."
+  },
+  "documents": [
+    {
+      "id": "ice",
+      "project": "Ember Ridge",
+      "text": "The curling club stores its granite stones on the rink overnight so that they stay chilled."
+    },
+    {
+      "id": "wax",
+      "project": "Ember Ridge",
+      "text": "Sticky drawers in the oak dresser slide freely after rubbing beeswax along the runners."
+    },
+    {
+      "id": "letters",
+      "project": "Ember Ridge",
+      "text": "Returned envelopes with an unreadable address go into the postal depot's dead letter tray."
+    },
+    {
+      "id": "clock",
+      "project": "Ember Ridge",
+      "text": "The radio observatory synchronizes its clocks with coordinated universal time."
+    },
+    {
+      "id": "old",
+      "project": "Ember Ridge",
+      "text": "Last season the trail map was displayed on the green noticeboard.",
+      "historical": true
+    },
+    {
+      "id": "revised",
+      "project": "Ember Ridge",
+      "text": "This season the trail map is displayed in a glass cabinet by the ticket booth."
+    },
+    {
+      "id": "frames",
+      "project": "Ember Wharf",
+      "text": "Fractured picture frames are held square with a corner clamp until their glued joints set."
+    },
+    {
+      "id": "gulls",
+      "project": "Ember Wharf",
+      "text": "The harbour staff stretch netting above the fish stalls to keep gulls away."
+    },
+    {
+      "id": "yarn",
+      "project": "Ember Wharf",
+      "text": "Moth damage is prevented by sealing the wool skeins in airtight boxes."
+    }
+  ],
+  "cases": [
+    {
+      "id": "p1",
+      "category": "paraphrase",
+      "project": "Ember Ridge",
+      "query": "How do the curlers keep the rocks cold between games?",
+      "gold": "ice"
+    },
+    {
+      "id": "p2",
+      "category": "paraphrase",
+      "project": "Ember Ridge",
+      "query": "What lubricant helps the chest's wooden compartments open smoothly?",
+      "gold": "wax"
+    },
+    {
+      "id": "p3",
+      "category": "paraphrase",
+      "project": "Ember Ridge",
+      "query": "Where does the post office put mail when nobody can decipher the destination?",
+      "gold": "letters"
+    },
+    {
+      "id": "p4",
+      "category": "paraphrase",
+      "project": "Ember Wharf",
+      "query": "What tool holds the corners at right angles while the adhesive dries?",
+      "gold": "frames"
+    },
+    {
+      "id": "p5",
+      "category": "paraphrase",
+      "project": "Ember Wharf",
+      "query": "How are birds kept off the seafood market counters?",
+      "gold": "gulls"
+    },
+    {
+      "id": "p6",
+      "category": "paraphrase",
+      "project": "Ember Wharf",
+      "query": "How does the fibre store protect knitting supplies from insects?",
+      "gold": "yarn"
+    },
+    {
+      "id": "a1",
+      "category": "acronym",
+      "project": "Ember Ridge",
+      "query": "Why do the astronomers use UTC?",
+      "gold": "clock"
+    },
+    {
+      "id": "d1",
+      "category": "direct",
+      "project": "Ember Ridge",
+      "query": "granite stones",
+      "gold": "ice"
+    },
+    {
+      "id": "d2",
+      "category": "direct",
+      "project": "Ember Wharf",
+      "query": "corner clamp",
+      "gold": "frames"
+    },
+    {
+      "id": "s1",
+      "category": "scope",
+      "project": "Ember Ridge",
+      "query": "corner clamp",
+      "gold": null
+    },
+    {
+      "id": "s2",
+      "category": "scope",
+      "project": "Ember Wharf",
+      "query": "granite stones",
+      "gold": null
+    },
+    {
+      "id": "r1",
+      "category": "revision",
+      "project": "Ember Ridge",
+      "query": "glass cabinet by the ticket booth",
+      "gold": "revised"
+    },
+    {
+      "id": "r2",
+      "category": "revision",
+      "project": "Ember Ridge",
+      "query": "green noticeboard",
+      "gold": null
+    },
+    {
+      "id": "n1",
+      "category": "unrelated",
+      "project": "Ember Ridge",
+      "query": "Who referees the club's tournament final?",
+      "gold": null
+    },
+    {
+      "id": "n2",
+      "category": "unrelated",
+      "project": "Ember Ridge",
+      "query": "Which telescope can be hired by the public?",
+      "gold": null
+    },
+    {
+      "id": "n3",
+      "category": "unrelated",
+      "project": "Ember Ridge",
+      "query": "What is the postage for an overseas parcel?",
+      "gold": null
+    },
+    {
+      "id": "n4",
+      "category": "unrelated",
+      "project": "Ember Wharf",
+      "query": "Where are the gallery's original paintings insured?",
+      "gold": null
+    },
+    {
+      "id": "n5",
+      "category": "unrelated",
+      "project": "Ember Wharf",
+      "query": "When can the trawlers refuel at the docks?",
+      "gold": null
+    },
+    {
+      "id": "n6",
+      "category": "unrelated",
+      "project": "Ember Wharf",
+      "query": "Who teaches the beginners' knitting course?",
+      "gold": null
+    }
+  ]
+}

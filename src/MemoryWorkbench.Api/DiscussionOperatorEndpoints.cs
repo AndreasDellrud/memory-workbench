@@ -36,9 +36,8 @@ internal static class DiscussionOperatorEndpoints
         });
     }
 
-    private static async Task<IResult> RecallAsync(
-        RecallRequest request, DiscussionRepository repository, IOptions<JsonOptions> jsonOptions,
-        CancellationToken cancellationToken)
+    private static IResult RecallAsync(
+        RecallRequest request, DiscussionRepository repository, IOptions<JsonOptions> jsonOptions)
     {
         if (!IsExactScope(request.Project) || !IsText(request.Query, 500, allowMultiline: true)
             || request.Limit is not (>= 1 and <= 3))
@@ -46,8 +45,8 @@ internal static class DiscussionOperatorEndpoints
             return Results.BadRequest(new { error = "An exact scope in project, a query of 1 to 500 characters, and a limit of 1 to 3 are required." });
         }
 
-        var items = await repository.RecallAsync(request.Project, request.Query, request.Limit.Value, cancellationToken);
-        return CreateRecallResponse(repository, request.Project, items, jsonOptions.Value.SerializerOptions);
+        return new RecallResponse(repository, request.Project, request.Query, request.Limit.Value,
+            null, jsonOptions.Value.SerializerOptions);
     }
 
     private static async Task<IResult> CorrectAsync(

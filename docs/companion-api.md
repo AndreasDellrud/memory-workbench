@@ -232,36 +232,100 @@ abstention. If the highest-ranked match alone exceeds the byte budget,
 recall returns HTTP 413. The producer and consumer can use
 the [synthetic v1 fixture](../fixtures/discussions/discussions-v1.json).
 
-Restricted hosts can opt into local semantic recall by setting both
-`DiscussionRecall:Embedding:PythonExecutable` and
-`DiscussionRecall:Embedding:ModelDirectory` to absolute paths. The executable
-must be a trusted Python installation with Model2Vec, safetensors and tokenizers.
-The directory must contain the local 256-dimensional Potion model weights,
-tokenizer and configuration. The default is PostgreSQL lexical recall.
+Restricted hosts default to PostgreSQL lexical recall. To enable experimental
+semantic recall, set both `DiscussionRecall:Embedding:PythonExecutable` and
+`DiscussionRecall:Embedding:ModelDirectory` to absolute local paths. The
+worker requires trusted Python with NumPy, ONNX Runtime and Tokenizers. It
+runs the bundled inference code offline on CPU. It checks each of the four
+assets against its pinned SHA-256 before loading it from bytes. The tested platform is Linux x86-64.
 
-Lexical matches take priority. When a result slot remains and the grant covers
-at most 32 current heads in the requested scope, the host can encode the query
-and their summaries in a local batch. The host admits semantic matches with
-cosine similarity of at least 0.50 and checks the current revisions again
-before returning them.
-Each batch loads the configured snapshot afresh. Use an immutable model
-directory so that its tokenizer and weights are updated together. Larger
-candidate sets, a busy or unavailable encoder, and a timed-out batch use
-lexical results. This path requires no PostgreSQL vector extension.
+Lexical matches take priority. For at most 32 authorized current heads the
+worker encodes each text separately, using BGE’s CLS vector and cosine
+similarity with a floor of 0.70. If no candidate reaches that floor, the host
+can verify its single best nonlexical candidate with cosine of at least 0.50.
+The QNLI question-answerability model must return a raw logit of at least
+3.0. Overlength embeddings (more than 256 tokens) contribute a zero vector,
+and overlength verifier pairs abstain. The host can reuse one in-memory batch
+of summary vectors for the
+exact project, source grant set and ordered current revisions and summaries.
+Worker replacement clears the batch. The database supplies current heads
+before inference and confirms them afterward. There is no persisted index.
 
-The cached `minishlab/potion-code-16M-v2` snapshot `e9d2a44` failed the
-synthetic evaluation's zero-false-citation gate. Across 55 cases, lexical
-recall returned 15 correct citations out of 15 and hybrid returned 16 out of
-17. The extra correct result linked a dusk-lighting paraphrase to an
-astronomical clock. The false result linked orchestra tuning to a fundraising
-performance. Semantic recall is experimental and disabled by default.
+The first eligible request starts the worker in the background. Cold startup,
+contention, invalid artifacts and inference timeout use lexical recall. One
+batch runs at a time. The worker has 5 seconds to initialize and 195 ms to
+answer a batch. A late frame holds the slot until it drains or the 300 ms
+worker cutoff terminates it. The repository budgets 220 ms from entry through inference
+and 235 ms including database reads. If it cannot confirm the current heads
+before the deadline, it abstains. Caller cancellation propagates.
 
-To reproduce the comparison, set `MEMORY_WORKBENCH_TEST_DATABASE` to a
-disposable PostgreSQL database and set `MEMORY_WORKBENCH_TEST_EMBEDDING_PYTHON`
-and `MEMORY_WORKBENCH_TEST_EMBEDDING_MODEL` to the trusted local paths. Run
-`dotnet test tests/MemoryWorkbench.Api.Tests --filter FullyQualifiedName~Evaluate_semantic_discussion_recall_holdout --logger "console;verbosity=detailed"`.
-The test reports both arms for each frozen fixture and fails when the quality
-gate is missed.
+The following commands reproduce the local model and disposable evaluation
+from the repository root. They require a .NET 11 SDK, Docker, uv, local Python
+3.12, curl and PostgreSQL client tools for the backup tests. Model assets and the environment live under ignored `.local/`.
+
+```bash
+mkdir -p .local/bge
+base=https://huggingface.co/Xenova/bge-small-en-v1.5/resolve/ea104dacec62c0de699686887e3f920caeb4f3e3
+curl -fsSL "$base/onnx/model_quantized.onnx" -o .local/bge/model.onnx
+curl -fsSL "$base/tokenizer.json" -o .local/bge/tokenizer.json
+base=https://huggingface.co/cross-encoder/qnli-distilroberta-base/resolve/7dd04ee0a6040c06fb381ad7edcb8585f4d937fd
+curl -fsSL "$base/onnx/model_quint8_avx2.onnx" -o .local/bge/verifier.onnx
+curl -fsSL "$base/tokenizer.json" -o .local/bge/verifier-tokenizer.json
+uv venv --python 3.12 .local/venv
+uv pip install --python .local/venv/bin/python numpy==2.5.5 onnxruntime==1.23.2 tokenizers==0.22.1
+export MEMORY_WORKBENCH_TEST_EMBEDDING_PYTHON="$PWD/.local/venv/bin/python"
+export MEMORY_WORKBENCH_TEST_EMBEDDING_MODEL="$PWD/.local/bge"
+OPENBLAS_NUM_THREADS=1 "$MEMORY_WORKBENCH_TEST_EMBEDDING_PYTHON" scripts/probe-local-embeddings.py "$MEMORY_WORKBENCH_TEST_EMBEDDING_MODEL"
+
+(
+  set -eu
+  umask 077
+  pw=synthetic-backup-test-password
+  db=$(docker run --rm -d -e POSTGRES_PASSWORD="$pw" -p 127.0.0.1::5432 postgres:18.3)
+  passfile=$(mktemp "$PWD/.local/pgpass.XXXXXX")
+  trap 'docker rm -f "$db" >/dev/null; rm -f "$passfile"' EXIT
+  address=$(docker port "$db" 5432/tcp)
+  export PGPASSFILE="$passfile" MEMORY_WORKBENCH_BACKUP_TEST_PORT="${address##*:}"
+  printf '127.0.0.1:%s:*:postgres:%s\n' "$MEMORY_WORKBENCH_BACKUP_TEST_PORT" "$pw" > "$passfile"
+  export MEMORY_WORKBENCH_TEST_DATABASE="Host=127.0.0.1;Port=$MEMORY_WORKBENCH_BACKUP_TEST_PORT;Username=postgres;Password=$pw;Database=postgres"
+  until docker exec "$db" pg_isready -q -h 127.0.0.1; do sleep 1; done
+  dotnet test MemoryWorkbench.slnx -m:1 --logger 'console;verbosity=detailed'
+)
+```
+
+The original three fixtures remain frozen regression suites. Independent v4,
+v5 and v6 each require a paraphrase gain on that fixture, alongside zero wrong
+citations, zero unavailable timed calls, preserved direct/scope/revision
+outcomes and a 250 ms maximum measured restricted HTTP response time.
+The 250 ms check includes database reads and HTTP handling. Cancellation
+budgets are cooperative under OS or database stalls.
+
+The initial MiniLM candidate recovered three additional original-suite
+paraphrases but none on v4. BGE alone recovered eleven on the original
+suites and passed fresh v5 but still added none on v4. On two independent
+development sets, adding QNLI to BGE increased hits from 8 to 11 of 24,
+with no false citations on 30 negatives. The strongest negative's verifier
+logit for the top BGE candidate was 2.591. The final policy was frozen before
+opening v6. Earlier fixtures are regression evidence for this final policy.
+
+On the Linux x86-64 acceptance run (.NET 11.0.101, PostgreSQL 18.3),
+the six fixtures contained 66 positive and 45 negative queries. Lexical
+returned 24 correct citations from 24 emitted. Hybrid returned 44 from 44,
+with 13 paraphrases and nine acronyms missed. The final blind v6 comparison
+was 3/10 versus 7/10, with both arms abstaining on all nine negatives.
+All 137 timed encoder/verifier operations were available. Warm hybrid HTTP
+p50/p95/maximum were 13.74/48.00/65.20 ms. Lexical was 1.79/4.56/6.05 ms.
+The first cold lexical response took 129.57 ms. A maximal 33-long-text batch
+returned lexical control in 194.68 ms, and real caller cancellation returned
+in 20.24 ms with subsequent recovery.
+
+The four assets total 121,105,974 bytes. The standalone development probe
+measured 925 ms to readiness, 2.844 s of child CPU for startup and the probe,
+and 403,592 KiB peak child RSS. Its 33-short-text uncached batch took 304 ms
+without the host cutoff. The request deadline deliberately allows lexical
+fallback when an uncached batch is too expensive. Under contention, earlier
+worker versions discarded the initialized process on slow frames. The final
+bounded drain retains valid late replies for the same authorized snapshot.
 
 ### `GET /api/context?project=<exact-scope>` (or `?scope=<exact-scope>`)
 

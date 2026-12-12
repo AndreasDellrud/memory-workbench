@@ -3,6 +3,7 @@
     <TargetFramework>net11.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="embedding_worker.py" />
     <PackageReference Include="Marten" />
     <ProjectReference Include="../MemoryWorkbench.Core/MemoryWorkbench.Core.csproj" />
   </ItemGroup>

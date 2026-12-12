@@ -23,12 +23,11 @@ internal static class DiscussionEndpoints
         app.MapPost(RevisionsPath, SubmitAsync);
     }
 
-    private static async Task<IResult> RecallAsync(
+    private static IResult RecallAsync(
         RecallRequest request,
         HttpContext context,
         DiscussionRepository repository,
-        IOptions<JsonOptions> jsonOptions,
-        CancellationToken cancellationToken)
+        IOptions<JsonOptions> jsonOptions)
     {
         if (!IsExactScope(request.Project) || !IsText(request.Query, 500, allowMultiline: true)
             || request.Limit is not (>= 1 and <= 3))
@@ -42,23 +41,32 @@ internal static class DiscussionEndpoints
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }
 
-        var items = await repository.RecallAsync(
-            request.Project, request.Query, request.Limit.Value, grant.SourceIds, cancellationToken);
-        return CreateRecallResponse(repository, request.Project, items, jsonOptions.Value.SerializerOptions);
+        return new RecallResponse(repository, request.Project, request.Query, request.Limit.Value,
+            grant.SourceIds, jsonOptions.Value.SerializerOptions);
     }
 
-    internal static IResult CreateRecallResponse(DiscussionRepository repository, string project,
-        IReadOnlyList<DiscussionRecallItem> items, JsonSerializerOptions options) =>
-        new RecallResponse(repository, project, items, options);
-
-    private sealed class RecallResponse(DiscussionRepository repository, string project,
-        IReadOnlyList<DiscussionRecallItem> items, JsonSerializerOptions options) : IResult
+    internal sealed class RecallResponse(DiscussionRepository repository, string project, string query, int limit,
+        string[]? sourceIds, JsonSerializerOptions options) : IResult
     {
         private static readonly TimeSpan ResponseWriteTimeout = TimeSpan.FromSeconds(5);
 
         public async Task ExecuteAsync(HttpContext context)
         {
-            await repository.WithCurrentRecallAsync(project, items, async (current, cancellationToken) =>
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+            deadline.CancelAfter(TimeSpan.FromMilliseconds(235));
+            try
+            {
+                var items = sourceIds is null
+                    ? await repository.RecallAsync(project, query, limit, deadline.Token)
+                    : await repository.RecallAsync(project, query, limit, sourceIds, deadline.Token);
+                await repository.WithCurrentRecallAsync(project, items, WriteAsync, deadline.Token);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !context.RequestAborted.IsCancellationRequested)
+            {
+                await WriteAsync([], context.RequestAborted);
+            }
+
+            async Task WriteAsync(IReadOnlyList<DiscussionRecallItem> current, CancellationToken selectionToken)
             {
                 // A matching item that cannot fit is a size error, not an empty match set.
                 var minimumCount = Math.Min(current.Count, 1);
@@ -69,9 +77,10 @@ internal static class DiscussionEndpoints
                     if (bytes.Length > MaximumRecallResponseBytes)
                         continue;
 
-                    using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
                     writeDeadline.CancelAfter(ResponseWriteTimeout);
                     var response = context.Response;
+                    selectionToken.ThrowIfCancellationRequested();
                     response.ContentType = "application/json";
                     response.ContentLength = bytes.Length;
                     try
@@ -86,8 +95,9 @@ internal static class DiscussionEndpoints
                     return;
                 }
 
+                selectionToken.ThrowIfCancellationRequested();
                 context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            }, context.RequestAborted);
+            }
         }
     }
 

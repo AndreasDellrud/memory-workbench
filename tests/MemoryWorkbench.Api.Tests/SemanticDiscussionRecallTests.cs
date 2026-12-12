@@ -61,6 +61,28 @@ public sealed partial class CompanionAccessTests
         Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
     }
 
+    [LocalEmbeddingFact]
+    public Task Evaluate_semantic_discussion_recall_blind_holdout() =>
+        RequireIndependentGain("semantic-retrieval-holdout-v4.json");
+
+    [LocalEmbeddingFact]
+    public Task Evaluate_semantic_discussion_recall_blind_holdout_v5() =>
+        RequireIndependentGain("semantic-retrieval-holdout-v5.json");
+
+    [LocalEmbeddingFact]
+    public Task Evaluate_semantic_discussion_recall_blind_holdout_v6() =>
+        RequireIndependentGain("semantic-retrieval-holdout-v6.json");
+
+    private async Task RequireIndependentGain(string fixture)
+    {
+        var (lexical, semantic, unavailable) = await EvaluateSemanticFixture(fixture);
+        Assert.Equal(0, unavailable);
+        Assert.All(semantic.Where(item => item.Citation is not null || item.Case.Category is "direct" or "scope" or "revision"),
+            item => Assert.Equal(item.Case.Gold, item.Citation));
+        Assert.Contains(semantic.Zip(lexical), pair => pair.First.Case.Category == "paraphrase"
+            && pair.First.Citation == pair.First.Case.Gold && pair.Second.Citation != pair.First.Case.Gold);
+    }
+
     private async Task<(List<SemanticObservation> Lexical, List<SemanticObservation> Semantic, int Unavailable)>
         EvaluateSemanticFixture(string fixtureFile)
     {
@@ -94,8 +116,8 @@ public sealed partial class CompanionAccessTests
                 await using var modelApp = modelHost.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
                 {
                     var registration = Assert.Single(services, service => service.ServiceType == typeof(ILocalEmbeddingProvider));
-                    var local = Assert.IsType<LocalPotionEmbeddingProvider>(registration.ImplementationInstance);
-                    services.AddSingleton<ILocalEmbeddingProvider>(new CountingEmbeddingProvider(local));
+                    services.AddSingleton(sp => (LocalEmbeddingProvider)registration.ImplementationFactory!(sp));
+                    services.AddSingleton<ILocalEmbeddingProvider>(sp => new CountingEmbeddingProvider(sp.GetRequiredService<LocalEmbeddingProvider>()));
                 }));
                 using var baselineClient = AuthorizedClient(baselineApp);
                 using var modelClient = RestrictedClient(modelApp);
@@ -104,9 +126,19 @@ public sealed partial class CompanionAccessTests
                 using var process = Process.GetCurrentProcess();
 
                 using var warmupTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-                var warmup = await provider.EncodeAsync(["synthetic warmup", "local inference startup"], warmupTimeout.Token);
+                var coldTimer = Stopwatch.StartNew();
+                Assert.Null(await provider.EncodeAsync(["synthetic cold start"], warmupTimeout.Token));
+                output.WriteLine($"Cold provider returned lexical control in {coldTimer.Elapsed.TotalMilliseconds:F2}ms");
+                Assert.True(coldTimer.Elapsed < TimeSpan.FromMilliseconds(250));
+                float[][]? warmup;
+                do
+                {
+                    warmup = await provider.EncodeAsync(["synthetic warmup", "local inference startup"], warmupTimeout.Token);
+                    if (warmup is null) await Task.Delay(20, warmupTimeout.Token);
+                } while (warmup is null);
                 Assert.NotNull(warmup);
                 Assert.Equal(2, warmup.Length);
+                output.WriteLine($"Cold through first usable batch {coldTimer.Elapsed.TotalMilliseconds:F2}ms");
                 var warmupRequest = new RecallRequest(project, "unrelated warmup phrase", 1);
                 await RecallDiscussion(baselineClient, warmupRequest);
                 await RecallDiscussion(modelClient, warmupRequest);
@@ -159,14 +191,71 @@ public sealed partial class CompanionAccessTests
 
         ReportSemantic("lexical", lexical);
         ReportSemantic("semantic", semantic);
+        Assert.All(semantic, item => Assert.True(item.Milliseconds <= 250,
+            $"{item.Case.Id} exceeded the 250 ms deadline ({item.Milliseconds:F1} ms)."));
         return (lexical, semantic, unavailable);
+    }
+
+    [LocalEmbeddingFact]
+    public async Task Cold_semantic_recall_returns_current_lexical_citation_before_model_startup()
+    {
+        await using var baseline = new CompanionApp();
+        using var writer = AuthorizedClient(baseline);
+        var submission = SyntheticDiscussion(baseline.Project) with { Summary = "Courier receipts use the copper ledger." };
+        await SubmitDiscussion(writer, submission);
+        await using var host = new CompanionApp(project: baseline.Project, configureSettings: settings =>
+        {
+            settings["DiscussionRecall:Embedding:PythonExecutable"] = Environment.GetEnvironmentVariable(EvaluationPythonVariable);
+            settings["DiscussionRecall:Embedding:ModelDirectory"] = Environment.GetEnvironmentVariable(EvaluationModelVariable);
+        });
+        using var client = RestrictedClient(host);
+        var request = new RecallRequest(baseline.Project, "copper ledger", 2);
+        var expected = (await RecallDiscussion(writer, request)).Items;
+        Assert.Single(expected);
+        var watch = Stopwatch.StartNew();
+        var actual = (await RecallDiscussion(client, request)).Items;
+        watch.Stop();
+        output.WriteLine($"First restricted recall with a cold worker: {watch.Elapsed.TotalMilliseconds:F2}ms");
+        Assert.Equal(expected, actual);
+        Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(250));
+    }
+
+    [LocalEmbeddingFact]
+    public async Task Maximum_real_embedding_batch_observes_deadline_cancellation_and_recovery()
+    {
+        using var provider = new LocalEmbeddingProvider(Environment.GetEnvironmentVariable(EvaluationPythonVariable)!,
+            Environment.GetEnvironmentVariable(EvaluationModelVariable)!);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        async Task AwaitReady()
+        {
+            while (await provider.EncodeAsync(["Local readiness probe."], deadline.Token) is null)
+                await Task.Delay(20, deadline.Token);
+        }
+
+        await AwaitReady();
+        var passage = string.Concat(Enumerable.Repeat("paper ", 180));
+        var batch = Enumerable.Repeat(passage, 33).ToArray();
+        var watch = Stopwatch.StartNew();
+        var result = await provider.EncodeAsync(batch, deadline.Token);
+        watch.Stop();
+        output.WriteLine($"33 long texts returned {(result is null ? "lexical control" : "vectors")} in {watch.Elapsed.TotalMilliseconds:F2}ms");
+        Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(250));
+        if (result is not null) Assert.Equal(33, result.Length);
+        await AwaitReady();
+        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
+        watch.Restart();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.EncodeAsync(batch, cancel.Token));
+        watch.Stop();
+        output.WriteLine($"Real caller cancellation returned in {watch.Elapsed.TotalMilliseconds:F2}ms");
+        Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(250));
+        await AwaitReady();
     }
 
     [Fact]
     public async Task Missing_local_embedding_artifacts_report_unavailability_and_preserve_cancellation()
     {
         var missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
-        var provider = new LocalPotionEmbeddingProvider(Path.Combine(missing, "python"), missing);
+        using var provider = new LocalEmbeddingProvider(Path.Combine(missing, "python"), missing);
         Assert.Null(await provider.EncodeAsync(["synthetic input"], CancellationToken.None));
 
         using var cancellation = new CancellationTokenSource();
@@ -233,6 +322,9 @@ public sealed partial class CompanionAccessTests
         provider.BeforeEncode = null;
         Assert.Equal(3, Assert.Single((await RecallDiscussion(modelClient, fallbackRequest)).Items).Revision);
 
+        Assert.Equal(provider.Snapshots[0], provider.Snapshots[1]);
+        Assert.NotEqual(provider.Snapshots[0], provider.Snapshots[^1]);
+
         var zero = original with { ThreadId = "zero-vector", SubmissionId = "zero-submit",
             Summary = "An eligible unrelated summary with a zero embedding." };
         await SubmitDiscussion(baselineClient, zero);
@@ -242,6 +334,25 @@ public sealed partial class CompanionAccessTests
         Assert.Equal(successor.ThreadId, nonzeroMatch.ThreadId);
         Assert.Equal(3, nonzeroMatch.Revision);
         Assert.Contains(zero.Summary, provider.Requests[^1]);
+
+        provider.Encode = texts => texts.Select((text, index) => index == 0 ? new[] { 1f, 0f }
+            : text == zero.Summary ? new[] { 0f, 0f } : new[] { .6f, .8f }).ToArray();
+        provider.Verify = (query, summary) =>
+        {
+            Assert.Equal(semanticRequest.Query, query);
+            Assert.Equal(successor.Summary, summary);
+            return Task.FromResult<float?>(4f);
+        };
+        Assert.Equal(3, Assert.Single((await RecallDiscussion(modelClient, semanticRequest)).Items).Revision);
+        provider.Verify = async (_, summary) =>
+        {
+            Assert.Equal(successor.Summary, summary);
+            var correction = successor with { ExpectedRevision = 3, SubmissionId = "verifier-correction",
+                Summary = "Rehearsal bookings use the navy ledger, confirmed by the coordinator." };
+            Assert.Equal(4, (await SubmitDiscussion(baselineClient, correction)).Revision);
+            return 4f;
+        };
+        Assert.Empty((await RecallDiscussion(modelClient, semanticRequest)).Items);
 
         for (var index = 0; index < 31; index++)
         {
@@ -300,27 +411,46 @@ public sealed partial class CompanionAccessTests
         public int Calls { get; private set; }
         public int Unavailable { get; private set; }
 
-        public async Task<float[][]?> EncodeAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken)
+        public Task<float?> AnswerabilityAsync(string query, string summary, CancellationToken cancellationToken) =>
+            CountAsync(() => inner.AnswerabilityAsync(query, summary, cancellationToken));
+
+        public Task<float[][]?> EncodeAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken, string? snapshotKey = null) =>
+            CountAsync(() => inner.EncodeAsync(texts, cancellationToken, snapshotKey));
+
+        private async Task<T> CountAsync<T>(Func<Task<T>> operation)
         {
             Calls++;
-            var result = await inner.EncodeAsync(texts, cancellationToken);
-            if (result is null)
+            try
+            {
+                var result = await operation();
+                if (result is null) Unavailable++;
+                return result;
+            }
+            catch (OperationCanceledException)
+            {
                 Unavailable++;
-
-            return result;
+                throw;
+            }
         }
     }
 
     private sealed class ControlledEmbeddingProvider : ILocalEmbeddingProvider
     {
         public List<string[]> Requests { get; } = [];
+        public List<string?> Snapshots { get; } = [];
         public Func<IReadOnlyList<string>, float[][]?> Encode { get; set; } =
             texts => texts.Select(_ => new[] { 1f, 0f }).ToArray();
 
         public Func<Task>? BeforeEncode { get; set; }
 
-        public async Task<float[][]?> EncodeAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken)
+        public Func<string, string, Task<float?>> Verify { get; set; } = (_, _) => Task.FromResult<float?>(null);
+
+        public Task<float?> AnswerabilityAsync(string query, string summary, CancellationToken cancellationToken) =>
+            Verify(query, summary);
+
+        public async Task<float[][]?> EncodeAsync(IReadOnlyList<string> texts, CancellationToken cancellationToken, string? snapshotKey = null)
         {
+            Snapshots.Add(snapshotKey);
             Requests.Add(texts.ToArray());
             if (BeforeEncode is not null)
                 await BeforeEncode();

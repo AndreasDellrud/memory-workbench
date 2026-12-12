@@ -1,0 +1,108 @@
+{
+  "summaries": [
+    "The lending desk holds returned books for a week before reshelving.",
+    "A retired ferry now carries bicycles across the estuary at noon.",
+    "The theatre issues discounted tickets to understudies on opening night.",
+    "Technicians adjust the conveyor belt tension using a spring gauge.",
+    "The astronomy club stores telescope eyepieces in padded drawers.",
+    "Freshly roasted coffee rests in vented tins for two days before grinding."
+  ],
+  "queries": [
+    {
+      "query": "Where do checked-in volumes wait?",
+      "gold": 0
+    },
+    {
+      "query": "Midday crossing for cyclists",
+      "gold": 1
+    },
+    {
+      "query": "First performance admission for backup actors",
+      "gold": 2
+    },
+    {
+      "query": "Measuring tightness on the transport belt",
+      "gold": 3
+    },
+    {
+      "query": "Protective storage for optical accessories",
+      "gold": 4
+    },
+    {
+      "query": "How long do beans degas before milling?",
+      "gold": 5
+    },
+    {
+      "query": "When do returned library books go back on shelves?",
+      "gold": 0
+    },
+    {
+      "query": "How do bikes cross the river mouth at lunchtime?",
+      "gold": 1
+    },
+    {
+      "query": "Are stand-ins eligible for cheaper seats at the premiere?",
+      "gold": 2
+    },
+    {
+      "query": "What tool measures conveyor tension?",
+      "gold": 3
+    },
+    {
+      "query": "Where are the scope lenses kept?",
+      "gold": 4
+    },
+    {
+      "query": "Resting time for roasted beans",
+      "gold": 5
+    },
+    {
+      "query": "Overdue fees on borrowed books",
+      "gold": null
+    },
+    {
+      "query": "Ferry service during storms",
+      "gold": null
+    },
+    {
+      "query": "How does a stand-in learn the leading role?",
+      "gold": null
+    },
+    {
+      "query": "Who makes the conveyor spare parts?",
+      "gold": null
+    },
+    {
+      "query": "Which telescope eyepiece is best for Jupiter?",
+      "gold": null
+    },
+    {
+      "query": "Where do we buy green beans?",
+      "gold": null
+    },
+    {
+      "query": "How do patrons reserve returned volumes?",
+      "gold": null
+    },
+    {
+      "query": "Price of a bicycle ferry ticket",
+      "gold": null
+    },
+    {
+      "query": "Refunds for cancelled opening night",
+      "gold": null
+    },
+    {
+      "query": "How quickly does the belt move?",
+      "gold": null
+    },
+    {
+      "query": "Who owns the optical equipment?",
+      "gold": null
+    },
+    {
+      "query": "Can I freeze ground coffee?",
+      "gold": null
+    }
+  ]
+}

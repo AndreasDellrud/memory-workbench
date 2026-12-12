@@ -1,0 +1,204 @@
+{
+  "protocol": {
+    "provenance": "Synthetic independent blind evaluation authored from the harness schema before seeing candidate behavior.",
+    "arms": [
+      "lexical",
+      "hybrid"
+    ],
+    "metrics": [
+      "precision",
+      "top-1 recall",
+      "false citations",
+      "latency"
+    ],
+    "qualityGate": "Keep all direct, scope and revision expectations, zero wrong citations, zero unavailable calls and at least one additional paraphrase on this fixture independently."
+  },
+  "documents": [
+    {
+      "id": "brine",
+      "project": "Glass Courtyard",
+      "text": "The dairy keeps fresh cheese under salted water to prevent it drying out."
+    },
+    {
+      "id": "shutes",
+      "project": "Glass Courtyard",
+      "text": "Glass marbles are graded by diameter by rolling them down narrowing chutes."
+    },
+    {
+      "id": "stencil",
+      "project": "Glass Courtyard",
+      "text": "Sign painters reuse a perforated template to mark repeated lettering with powdered chalk."
+    },
+    {
+      "id": "rain",
+      "project": "Glass Courtyard",
+      "text": "The gardener reads precipitation totals from a rain gauge beside the compost heap."
+    },
+    {
+      "id": "old",
+      "project": "Glass Courtyard",
+      "text": "Staff once put the market's spare scale weights in a blue locker.",
+      "historical": true
+    },
+    {
+      "id": "revised",
+      "project": "Glass Courtyard",
+      "text": "The market's spare scale weights are now kept in the payment kiosk."
+    },
+    {
+      "id": "reef",
+      "project": "Slate Atrium",
+      "text": "Snorkellers fasten their fins to a floating buoy before climbing the boarding ladder."
+    },
+    {
+      "id": "patch",
+      "project": "Slate Atrium",
+      "text": "Bicycle mechanics immerse the inner tube in water and look for bubbles to locate punctures."
+    },
+    {
+      "id": "sound",
+      "project": "Slate Atrium",
+      "text": "The wildlife survey team records bat calls with an ultrasonic detector."
+    },
+    {
+      "id": "marks",
+      "project": "Slate Atrium",
+      "text": "The engraver uses computer numerical control to carve identical serial numbers on each brass plate."
+    }
+  ],
+  "cases": [
+    {
+      "id": "p1",
+      "category": "paraphrase",
+      "project": "Glass Courtyard",
+      "query": "How do the cheesemakers stop their product losing moisture?",
+      "gold": "brine"
+    },
+    {
+      "id": "p2",
+      "category": "paraphrase",
+      "project": "Glass Courtyard",
+      "query": "What sorts the toy spheres according to size?",
+      "gold": "shutes"
+    },
+    {
+      "id": "p3",
+      "category": "paraphrase",
+      "project": "Glass Courtyard",
+      "query": "How do the decorators trace the same letters onto several signs?",
+      "gold": "stencil"
+    },
+    {
+      "id": "p4",
+      "category": "paraphrase",
+      "project": "Glass Courtyard",
+      "query": "How does the horticulturist measure the amount of rainfall?",
+      "gold": "rain"
+    },
+    {
+      "id": "p5",
+      "category": "paraphrase",
+      "project": "Slate Atrium",
+      "query": "How do cycle repairers find the tiny hole that causes a flat tyre?",
+      "gold": "patch"
+    },
+    {
+      "id": "p6",
+      "category": "paraphrase",
+      "project": "Slate Atrium",
+      "query": "What equipment picks up the high-pitched noises of flying mammals?",
+      "gold": "sound"
+    },
+    {
+      "id": "a1",
+      "category": "acronym",
+      "project": "Slate Atrium",
+      "query": "What is the CNC machine used for?",
+      "gold": "marks"
+    },
+    {
+      "id": "d1",
+      "category": "direct",
+      "project": "Glass Courtyard",
+      "query": "powdered chalk",
+      "gold": "stencil"
+    },
+    {
+      "id": "d2",
+      "category": "direct",
+      "project": "Slate Atrium",
+      "query": "ultrasonic detector",
+      "gold": "sound"
+    },
+    {
+      "id": "s1",
+      "category": "scope",
+      "project": "Glass Courtyard",
+      "query": "ultrasonic detector",
+      "gold": null
+    },
+    {
+      "id": "s2",
+      "category": "scope",
+      "project": "Slate Atrium",
+      "query": "powdered chalk",
+      "gold": null
+    },
+    {
+      "id": "r1",
+      "category": "revision",
+      "project": "Glass Courtyard",
+      "query": "payment kiosk",
+      "gold": "revised"
+    },
+    {
+      "id": "r2",
+      "category": "revision",
+      "project": "Glass Courtyard",
+      "query": "blue locker",
+      "gold": null
+    },
+    {
+      "id": "n1",
+      "category": "unrelated",
+      "project": "Glass Courtyard",
+      "query": "What price does a litre of milk fetch at the auction?",
+      "gold": null
+    },
+    {
+      "id": "n2",
+      "category": "unrelated",
+      "project": "Glass Courtyard",
+      "query": "How often is the greenhouse glass washed?",
+      "gold": null
+    },
+    {
+      "id": "n3",
+      "category": "unrelated",
+      "project": "Glass Courtyard",
+      "query": "What kind of paint withstands freezing temperatures?",
+      "gold": null
+    },
+    {
+      "id": "n4",
+      "category": "unrelated",
+      "project": "Slate Atrium",
+      "query": "What is the annual seabird nesting count?",
+      "gold": null
+    },
+    {
+      "id": "n5",
+      "category": "unrelated",
+      "project": "Slate Atrium",
+      "query": "Where are the workshop's bikes insured?",
+      "gold": null
+    },
+    {
+      "id": "n6",
+      "category": "unrelated",
+      "project": "Slate Atrium",
+      "query": "Who operates the ferry during low tide?",
+      "gold": null
+    }
+  ]
+}

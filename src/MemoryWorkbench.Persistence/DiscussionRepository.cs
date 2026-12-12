@@ -50,7 +50,7 @@ public sealed class DiscussionRepository(
     private const string LexicalReason = "Matching terms in the current discussion summary.";
     private const string SemanticReason = "Similar wording or meaning in the current discussion summary.";
     private const int MaximumSemanticCandidates = 32;
-    private const double MinimumSemanticSimilarity = 0.50;
+    private const double MinimumSemanticSimilarity = 0.70;
 
     public async Task<DiscussionRevisionReceipt> SubmitAsync(
         DiscussionRevisionSubmission submission, IReadOnlyCollection<string> allowedSourceIds,
@@ -214,13 +214,10 @@ public sealed class DiscussionRepository(
         return true;
     }
 
-    public async Task<IReadOnlyList<DiscussionRecallItem>> RecallAsync(
+    public Task<IReadOnlyList<DiscussionRecallItem>> RecallAsync(
         string project, string query, int limit, IReadOnlyCollection<string> allowedSourceIds,
-        CancellationToken cancellationToken)
-    {
-        if (allowedSourceIds.Count == 0) return [];
-        return await RecallCoreAsync(project, query, limit, allowedSourceIds.ToArray(), cancellationToken);
-    }
+        CancellationToken cancellationToken) =>
+        RecallCoreAsync(project, query, limit, allowedSourceIds.ToArray(), cancellationToken);
 
     public Task<IReadOnlyList<DiscussionRecallItem>> RecallAsync(
         string project, string query, int limit, CancellationToken cancellationToken) =>
@@ -229,22 +226,71 @@ public sealed class DiscussionRepository(
     private async Task<IReadOnlyList<DiscussionRecallItem>> RecallCoreAsync(
         string project, string query, int limit, string[]? allowedSourceIds, CancellationToken cancellationToken)
     {
-        await store.Storage.Database.EnsureStorageExistsAsync(typeof(DiscussionRevision), cancellationToken);
-        await store.Storage.Database.EnsureStorageExistsAsync(typeof(DiscussionThreadHead), cancellationToken);
+        if (allowedSourceIds is { Length: 0 }) return [];
+        if (embeddingProvider is null)
+            return await RecallCurrentAsync(project, query, limit, allowedSourceIds, cancellationToken);
+
+        // Reserve time for HTTP serialization. If PostgreSQL cannot confirm the heads,
+        // abstain rather than returning stale citations.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(235));
+        try
+        {
+            var result = await RecallCurrentAsync(project, query, limit, allowedSourceIds, deadline.Token);
+            deadline.Token.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            return [];
+        }
+    }
+
+    private async Task<IReadOnlyList<DiscussionRecallItem>> RecallCurrentAsync(
+        string project, string query, int limit, string[]? allowedSourceIds, CancellationToken cancellationToken)
+    {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        try
+        {
+            await store.Storage.Database.EnsureStorageExistsAsync(typeof(DiscussionRevision), cancellationToken);
+            await store.Storage.Database.EnsureStorageExistsAsync(typeof(DiscussionThreadHead), cancellationToken);
+        }
+        catch (Marten.Exceptions.MartenSchemaException ex) when (
+            cancellationToken.IsCancellationRequested && ex.InnerException is OperationCanceledException)
+        {
+            // Marten wraps cancellation during first-use schema creation.
+            throw new OperationCanceledException("Recall schema initialization was canceled.", ex, cancellationToken);
+        }
         var candidates = await ReadRecallCandidatesAsync(project, query, limit, allowedSourceIds, cancellationToken);
         var lexical = LexicalMatches(candidates, limit);
         if (embeddingProvider is null || candidates.Count is 0 or > MaximumSemanticCandidates || lexical.Count == limit)
             return lexical;
 
-        var semantic = await RankSemanticAsync(embeddingProvider, query, candidates, limit - lexical.Count, cancellationToken);
+        var remaining = TimeSpan.FromMilliseconds(220) - System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        if (remaining <= TimeSpan.Zero) return lexical;
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(remaining);
+        IReadOnlyList<DiscussionRecallItem> semantic;
+        try
+        {
+            var snapshotKey = AcceptedWorkIdentity.Hash(new
+            {
+                project,
+                grants = allowedSourceIds?.Order(StringComparer.Ordinal),
+                heads = candidates.Select(c => new { c.Item.ThreadId, c.Item.SourceId, c.Item.Revision, c.Item.Summary }),
+            });
+            semantic = await RankSemanticAsync(embeddingProvider, query, candidates, limit - lexical.Count, snapshotKey, budget.Token);
+            if (budget.IsCancellationRequested) semantic = [];
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && budget.IsCancellationRequested)
+        {
+            semantic = [];
+        }
         cancellationToken.ThrowIfCancellationRequested();
 
-        // The model can take long enough for a head to move. Confirm the snapshot before using its scores.
+        // Reconfirm the current authorized heads even when inference timed out.
         var current = await ReadRecallCandidatesAsync(project, query, limit, allowedSourceIds, cancellationToken);
-        if (!candidates.SequenceEqual(current))
-            return LexicalMatches(current, limit);
-
-        return lexical.Concat(semantic).ToArray();
+        return candidates.SequenceEqual(current) ? lexical.Concat(semantic).ToArray() : LexicalMatches(current, limit);
     }
 
     public async Task WithCurrentRecallAsync(
@@ -262,7 +308,13 @@ public sealed class DiscussionRepository(
         var threadKeys = candidates.ToDictionary(item => item.ThreadId, item => ThreadKey(project, item.ThreadId),
             StringComparer.Ordinal);
         foreach (var key in threadKeys.Values.Order(StringComparer.Ordinal))
-            await LockAsync(session, ThreadLockNamespace, key, cancellationToken, shared: true);
+        {
+            if (!await TryLockForPublicationAsync(session, key, cancellationToken))
+            {
+                await write([], cancellationToken);
+                return;
+            }
+        }
 
         var current = new List<DiscussionRecallItem>(candidates.Count);
         foreach (var candidate in candidates)
@@ -279,12 +331,12 @@ public sealed class DiscussionRepository(
     }
 
     private static async Task<IReadOnlyList<DiscussionRecallItem>> RankSemanticAsync(
-        ILocalEmbeddingProvider provider, string query, IReadOnlyList<RecallCandidate> candidates, int limit,
+        ILocalEmbeddingProvider provider, string query, IReadOnlyList<RecallCandidate> candidates, int limit, string snapshotKey,
         CancellationToken cancellationToken)
     {
         var texts = new List<string>(candidates.Count + 1) { query };
         texts.AddRange(candidates.Select(candidate => candidate.Item.Summary));
-        var vectors = await provider.EncodeAsync(texts, cancellationToken);
+        var vectors = await provider.EncodeAsync(texts, cancellationToken, snapshotKey);
         if (vectors is null || vectors.Length != texts.Count || vectors[0] is not { Length: > 0 } queryVector)
             return [];
 
@@ -296,11 +348,17 @@ public sealed class DiscussionRepository(
             if (!double.IsFinite(similarity))
                 return [];
 
-            if (!candidate.IsLexicalMatch && similarity >= MinimumSemanticSimilarity)
+            if (!candidate.IsLexicalMatch && similarity >= 0.50)
                 semantic.Add((candidate.Item with { Reason = SemanticReason }, similarity));
         }
 
-        return semantic.OrderByDescending(match => match.Similarity)
+        var ranked = semantic.OrderByDescending(match => match.Similarity).ToArray();
+        if (ranked.Length > 0 && ranked[0].Similarity < MinimumSemanticSimilarity)
+        {
+            var score = await provider.AnswerabilityAsync(query, ranked[0].Item.Summary, cancellationToken);
+            return score is >= 3.0f ? [ranked[0].Item] : [];
+        }
+        return ranked.TakeWhile(match => match.Similarity >= MinimumSemanticSimilarity)
             .Take(limit)
             .Select(match => match.Item)
             .ToArray();
@@ -420,13 +478,21 @@ public sealed class DiscussionRepository(
             throw new DiscussionRevisionAccessException();
     }
 
-    private static async Task LockAsync(
-        IDocumentSession session, int lockNamespace, string key, CancellationToken cancellationToken, bool shared = false)
+    private static async Task<bool> TryLockForPublicationAsync(
+        IDocumentSession session, string key, CancellationToken cancellationToken)
     {
         await using var command = session.Connection.CreateCommand();
-        command.CommandText = shared
-            ? "select pg_advisory_xact_lock_shared(@namespace, hashtext(@key))"
-            : "select pg_advisory_xact_lock(@namespace, hashtext(@key))";
+        command.CommandText = "select pg_try_advisory_xact_lock_shared(@namespace, hashtext(@key))";
+        command.Parameters.AddWithValue("namespace", ThreadLockNamespace);
+        command.Parameters.AddWithValue("key", key);
+        return await command.ExecuteScalarAsync(cancellationToken) is true;
+    }
+
+    private static async Task LockAsync(
+        IDocumentSession session, int lockNamespace, string key, CancellationToken cancellationToken)
+    {
+        await using var command = session.Connection.CreateCommand();
+        command.CommandText = "select pg_advisory_xact_lock(@namespace, hashtext(@key))";
         command.Parameters.AddWithValue("namespace", lockNamespace);
         command.Parameters.AddWithValue("key", key);
         await command.ExecuteNonQueryAsync(cancellationToken);

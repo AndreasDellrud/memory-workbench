@@ -55,6 +55,52 @@ public sealed partial class CompanionAccessTests
     }
 
     [PostgreSqlFact]
+    public async Task Recall_abstains_on_both_paths_while_a_writer_holds_the_thread_lock()
+    {
+        await using var companion = new CompanionApp();
+        using var producer = AuthorizedClient(companion);
+        await using var standalone = new StandaloneApp();
+        await using var owner = WithOperatorAddress(standalone, IPAddress.Loopback);
+        using var browser = owner.CreateClient();
+        var token = await GetOperatorTokenAsync(browser);
+        var original = SyntheticDiscussion(companion.Project) with { Summary = "Papaya growing notes." };
+        await SubmitDiscussion(producer, original);
+        var query = new RecallRequest(original.Project, "papaya", 1);
+
+        async Task<RecallResult> Recall(bool restricted)
+        {
+            if (restricted) return await RecallDiscussion(producer, query);
+            using var response = await PostScopeChangeAsync(browser, DiscussionOperatorPath + "recall", query, token);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<RecallResult>(Json))!;
+        }
+
+        Assert.Single((await Recall(true)).Items);
+        Assert.Single((await Recall(false)).Items);
+        var source = companion.Services.GetRequiredService<Npgsql.NpgsqlDataSource>();
+        await using var connection = await source.OpenConnectionAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            select pg_try_advisory_xact_lock(@namespace, hashtext(head.id))
+            from memory_workbench.mt_doc_discussionthreadhead head
+            join memory_workbench.mt_doc_discussionrevision revision on revision.id = head.data ->> 'RevisionId'
+            where head.data ->> 'Project' = @project and revision.data ->> 'ThreadId' = @thread
+            """;
+        command.Parameters.AddWithValue("namespace", 0x4D574202);
+        command.Parameters.AddWithValue("project", original.Project);
+        command.Parameters.AddWithValue("thread", original.ThreadId);
+        Assert.True(await command.ExecuteScalarAsync() is true);
+
+        foreach (var restricted in new[] { true, false })
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Assert.Empty((await Recall(restricted).WaitAsync(TimeSpan.FromSeconds(2))).Items);
+            Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(250), $"Recall took {watch.Elapsed}");
+        }
+    }
+
+    [PostgreSqlFact]
     public async Task Operator_controls_preserve_provenance_and_remove_stale_recall_and_replays()
     {
         await using var companion = new CompanionApp();

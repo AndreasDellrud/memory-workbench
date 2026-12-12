@@ -1,0 +1,197 @@
+{
+  "protocol": {
+    "provenance": "Synthetic independent blind evaluation authored from the harness schema before seeing candidate behavior.",
+    "arms": [
+      "lexical",
+      "hybrid"
+    ],
+    "metrics": [
+      "precision",
+      "top-1 recall",
+      "false citations",
+      "latency"
+    ],
+    "qualityGate": "Keep all direct, scope and revision expectations, zero wrong citations, zero unavailable calls and at least one additional paraphrase on this fixture independently."
+  },
+  "documents": [
+    {
+      "id": "lamps",
+      "project": "Cedar Hall",
+      "text": "The projectionist installs a spare bulb as soon as the cinema screen goes dark."
+    },
+    {
+      "id": "pantry",
+      "project": "Cedar Hall",
+      "text": "Unopened tins collected by the food bank go onto shelves in order of their expiry dates."
+    },
+    {
+      "id": "bell",
+      "project": "Cedar Hall",
+      "text": "During a fire drill the school caretaker sounds the handbell in the courtyard."
+    },
+    {
+      "id": "tag",
+      "project": "Cedar Hall",
+      "text": "Returned bicycles are identified by radio frequency identification tags attached underneath the saddle."
+    },
+    {
+      "id": "pump",
+      "project": "Cedar Hall",
+      "text": "Water leaking into the cellar is removed through a hose by a submersible pump."
+    },
+    {
+      "id": "old",
+      "project": "Cedar Hall",
+      "text": "The pottery kiln key was once stored in a red biscuit tin.",
+      "historical": true
+    },
+    {
+      "id": "revised",
+      "project": "Cedar Hall",
+      "text": "The pottery kiln key now hangs on a brass hook inside the supplies cupboard."
+    },
+    {
+      "id": "trolley",
+      "project": "Cedar Annex",
+      "text": "The wheelchair ramp travels to concerts in a grey equipment trolley."
+    },
+    {
+      "id": "cloth",
+      "project": "Cedar Annex",
+      "text": "Faded stage costumes are recoloured in a vat of indigo dye."
+    },
+    {
+      "id": "awning",
+      "project": "Cedar Annex",
+      "text": "Strong winds trigger automatic retraction of the canvas canopy above the cafe."
+    }
+  ],
+  "cases": [
+    {
+      "id": "p1",
+      "category": "paraphrase",
+      "project": "Cedar Hall",
+      "query": "Who replaces the light source when the movie picture suddenly disappears?",
+      "gold": "lamps"
+    },
+    {
+      "id": "p2",
+      "category": "paraphrase",
+      "project": "Cedar Hall",
+      "query": "How are donated canned goods arranged so the oldest stock gets used first?",
+      "gold": "pantry"
+    },
+    {
+      "id": "p3",
+      "category": "paraphrase",
+      "project": "Cedar Hall",
+      "query": "What device drains a flooded basement?",
+      "gold": "pump"
+    },
+    {
+      "id": "p4",
+      "category": "paraphrase",
+      "project": "Cedar Annex",
+      "query": "What pulls the outdoor shade back in during gusty weather?",
+      "gold": "awning"
+    },
+    {
+      "id": "p5",
+      "category": "paraphrase",
+      "project": "Cedar Annex",
+      "query": "How do the actors' bleached outfits get their blue colour back?",
+      "gold": "cloth"
+    },
+    {
+      "id": "a1",
+      "category": "acronym",
+      "project": "Cedar Hall",
+      "query": "Where is the RFID identifier fitted on each loaner cycle?",
+      "gold": "tag"
+    },
+    {
+      "id": "d1",
+      "category": "direct",
+      "project": "Cedar Hall",
+      "query": "submersible pump",
+      "gold": "pump"
+    },
+    {
+      "id": "d2",
+      "category": "direct",
+      "project": "Cedar Annex",
+      "query": "grey equipment trolley",
+      "gold": "trolley"
+    },
+    {
+      "id": "s1",
+      "category": "scope",
+      "project": "Cedar Hall",
+      "query": "grey equipment trolley",
+      "gold": null
+    },
+    {
+      "id": "s2",
+      "category": "scope",
+      "project": "Cedar Annex",
+      "query": "submersible pump",
+      "gold": null
+    },
+    {
+      "id": "r1",
+      "category": "revision",
+      "project": "Cedar Hall",
+      "query": "brass hook inside the supplies cupboard",
+      "gold": "revised"
+    },
+    {
+      "id": "r2",
+      "category": "revision",
+      "project": "Cedar Hall",
+      "query": "red biscuit tin",
+      "gold": null
+    },
+    {
+      "id": "n1",
+      "category": "unrelated",
+      "project": "Cedar Hall",
+      "query": "What certification must a film director hold?",
+      "gold": null
+    },
+    {
+      "id": "n2",
+      "category": "unrelated",
+      "project": "Cedar Hall",
+      "query": "Which route does the charity's delivery van follow?",
+      "gold": null
+    },
+    {
+      "id": "n3",
+      "category": "unrelated",
+      "project": "Cedar Hall",
+      "query": "Who decides which students earn a scholarship?",
+      "gold": null
+    },
+    {
+      "id": "n4",
+      "category": "unrelated",
+      "project": "Cedar Annex",
+      "query": "What is the band's appearance fee for next Friday?",
+      "gold": null
+    },
+    {
+      "id": "n5",
+      "category": "unrelated",
+      "project": "Cedar Annex",
+      "query": "How much is a cup of espresso?",
+      "gold": null
+    },
+    {
+      "id": "n6",
+      "category": "unrelated",
+      "project": "Cedar Annex",
+      "query": "Are the dressing rooms equipped with mirrors?",
+      "gold": null
+    }
+  ]
+}

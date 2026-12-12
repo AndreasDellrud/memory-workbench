@@ -1,0 +1,132 @@
+{
+  "summaries": [
+    "Parcel carriers deposit oversized deliveries in the locked storeroom behind reception.",
+    "The greenhouse vents open automatically when the interior warms above thirty degrees.",
+    "Staff recover erased invoices from the nightly accounting archive.",
+    "Kayak rentals include a flotation vest for every paddler.",
+    "The kiln must cool overnight before the glazed ceramics are removed.",
+    "Vendor contracts need approval from two procurement officers."
+  ],
+  "queries": [
+    {
+      "query": "Where are bulky packages kept?",
+      "gold": 0
+    },
+    {
+      "query": "How do the plants get fresh air on hot days?",
+      "gold": 1
+    },
+    {
+      "query": "How can a deleted bill be restored?",
+      "gold": 2
+    },
+    {
+      "query": "Do canoeists get a life jacket?",
+      "gold": 3
+    },
+    {
+      "query": "When can the pottery be unloaded?",
+      "gold": 4
+    },
+    {
+      "query": "Who signs off on supplier agreements?",
+      "gold": 5
+    },
+    {
+      "query": "Where does reception keep large parcels?",
+      "gold": 0
+    },
+    {
+      "query": "What opens the glasshouse windows when temperatures rise?",
+      "gold": 1
+    },
+    {
+      "query": "Can accounting restore accidentally removed invoices?",
+      "gold": 2
+    },
+    {
+      "query": "What safety gear comes with a rental kayak?",
+      "gold": 3
+    },
+    {
+      "query": "How long do glazed pots stay in the furnace after firing?",
+      "gold": 4
+    },
+    {
+      "query": "How many people approve new vendor contracts?",
+      "gold": 5
+    },
+    {
+      "query": "How much is postage on heavy parcels?",
+      "gold": null
+    },
+    {
+      "query": "Who replaces the cracked greenhouse windows?",
+      "gold": null
+    },
+    {
+      "query": "What tax rate applies to unpaid invoices?",
+      "gold": null
+    },
+    {
+      "query": "How deep is the lake at the boat launch?",
+      "gold": null
+    },
+    {
+      "query": "Which pigments are safe for glazing plates?",
+      "gold": null
+    },
+    {
+      "query": "How many bids must suppliers submit?",
+      "gold": null
+    },
+    {
+      "query": "Can guests collect letters on Sundays?",
+      "gold": null
+    },
+    {
+      "query": "What is the recommended humidity for seedlings?",
+      "gold": null
+    },
+    {
+      "query": "Can we delete archived receipts permanently?",
+      "gold": null
+    },
+    {
+      "query": "Are flotation devices allowed in swimming races?",
+      "gold": null
+    },
+    {
+      "query": "How hot does the pottery furnace get?",
+      "gold": null
+    },
+    {
+      "query": "Where are signed agreements filed?",
+      "gold": null
+    },
+    {
+      "query": "What happens to uncollected oversized parcels after a month?",
+      "gold": null
+    },
+    {
+      "query": "How is the greenhouse heated on cold nights?",
+      "gold": null
+    },
+    {
+      "query": "Which invoices are overdue?",
+      "gold": null
+    },
+    {
+      "query": "Where do we return rented kayaks?",
+      "gold": null
+    },
+    {
+      "query": "What temperature is needed for the glazing cycle?",
+      "gold": null
+    },
+    {
+      "query": "Which contracts have expired?",
+      "gold": null
+    }
+  ]
+}
