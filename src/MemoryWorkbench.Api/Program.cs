@@ -108,6 +108,10 @@ if (companionAccess.Restricted)
 {
     app.MapDiscussions();
 }
+else
+{
+    app.MapDiscussionOperator();
+}
 
 app.MapGet("/api/dashboard", async (
     WorkbenchRepository repository, SemanticCuratorStatus curator, RepositoryVerifier verifier, CancellationToken cancellationToken) =>

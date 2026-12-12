@@ -70,7 +70,7 @@ internal static class MemoryScopeManagementEndpoints
                 repository, cancellationToken));
     }
 
-    private static async ValueTask<object?> ValidateLocalOperatorAsync(
+    internal static async ValueTask<object?> ValidateLocalOperatorAsync(
         EndpointFilterInvocationContext invocation, EndpointFilterDelegate next)
     {
         var context = invocation.HttpContext;

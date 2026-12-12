@@ -836,6 +836,7 @@
     }
   </style>
   <link rel="stylesheet" href="/statistics.css">
+  <link rel="stylesheet" href="/discussions.css">
 </head>
 <body>
   <div class="app-shell">
@@ -855,6 +856,7 @@
 
         <nav class="nav-tabs" aria-label="Workbench navigation">
           <button type="button" class="nav-tab" aria-controls="memory-view" aria-pressed="true">Agent Memory</button>
+          <button type="button" class="nav-tab" aria-controls="discussions-view" aria-pressed="false">Discussions</button>
           <button type="button" class="nav-tab" aria-controls="statistics-view" aria-pressed="false">Statistics</button>
           <button type="button" class="nav-tab" aria-controls="sources-view" aria-pressed="false">Sources &amp; Review</button>
           <button type="button" class="nav-tab" aria-controls="import-view" aria-pressed="false">Import</button>
@@ -1063,6 +1065,37 @@
 
         <!-- Right Inspector Drawer (424px) -->
         <aside id="memory-inspector" class="inspector" aria-label="Memory inspector" hidden></aside>
+      </div>
+    </section>
+
+    <section id="discussions-view" class="view-section" aria-labelledby="discussion-heading" hidden>
+      <div class="discussions-layout">
+        <h1 id="discussion-heading">Discussions</h1>
+        <label class="field-group">
+          <span class="field-label">Exact scope</span>
+          <input id="discussion-project" class="text-input" type="text" maxlength="4096" autocomplete="off" spellcheck="false" required>
+        </label>
+        <div class="discussions-workspace">
+          <section aria-label="Find a discussion" class="discussions-panel">
+            <form id="discussion-recall" class="field-group" autocomplete="off">
+              <label class="field-label" for="discussion-query">Recall query</label>
+              <textarea id="discussion-query" class="textarea-input" rows="2" maxlength="500" aria-describedby="discussion-recall-scope" spellcheck="false" required></textarea>
+              <p id="discussion-recall-scope" class="discussion-muted">Matches terms across all sources in the exact scope. Companion results depend on the caller’s grant.</p>
+              <button type="submit" class="btn btn-primary">Preview recall</button>
+            </form>
+            <p id="discussion-recall-status" role="status"></p>
+            <ul id="discussion-matches" class="discussion-list" aria-label="Recalled discussions"></ul>
+            <form id="discussion-lookup" class="field-group" autocomplete="off">
+              <label class="field-label" for="discussion-thread">Exact thread ID</label>
+              <input id="discussion-thread" class="text-input mono" type="text" maxlength="256" spellcheck="false" required>
+              <button type="submit" class="btn">Inspect thread</button>
+            </form>
+          </section>
+          <section class="discussions-panel" aria-label="Thread inspection">
+            <p id="discussion-status" role="status"></p>
+            <div id="discussion-detail"></div>
+          </section>
+        </div>
       </div>
     </section>
 
@@ -1388,8 +1421,32 @@
     </form>
   </dialog>
 
+  <dialog id="discussion-action" class="op-modal" aria-labelledby="discussion-action-title" aria-describedby="discussion-action-description">
+    <form id="discussion-action-form" autocomplete="off">
+      <header class="modal-header">
+        <h2 id="discussion-action-title" class="modal-title"></h2>
+      </header>
+      <div class="modal-body">
+        <p id="discussion-action-description"></p>
+        <label id="discussion-correction-field" class="field-group" hidden>
+          <span class="field-label">Corrected summary</span>
+          <textarea id="discussion-correction" class="textarea-input" rows="6" maxlength="1200" spellcheck="false"></textarea>
+        </label>
+        <label id="discussion-confirmation-field" class="field-group" hidden>
+          <span class="field-label">Type the exact thread ID to confirm</span>
+          <input id="discussion-confirmation" class="text-input mono" type="text" maxlength="256" spellcheck="false">
+        </label>
+      </div>
+      <footer class="modal-footer">
+        <button id="discussion-action-cancel" type="button" class="btn btn-ghost">Cancel</button>
+        <button id="discussion-action-submit" type="submit" class="btn"></button>
+      </footer>
+    </form>
+  </dialog>
+
   <script src="/vendor/chart.umd.min.js"></script>
   <script src="/statistics.js"></script>
+  <script src="/discussions.js"></script>
   <script>
     (() => {
       const $ = sel => document.querySelector(sel);
@@ -2636,9 +2693,11 @@
           inspectMemoryById(id);
         }
       });
+      const discussions = createDiscussionsDashboard({ el, formatTime: formatExactTime });
 
       function showView(id) {
         if (state.view === 'statistics-view' && id !== state.view) statistics.hide();
+        if (state.view === 'discussions-view' && id !== state.view) discussions.hide();
         state.view = id;
         for (const tab of $$('.nav-tab')) {
           const target = tab.getAttribute('aria-controls');
@@ -2646,6 +2705,7 @@
           document.getElementById(target).hidden = target !== id;
         }
         if (id === 'statistics-view') statistics.load();
+        if (id === 'discussions-view') discussions.show();
         if ((id === 'sources-view' || id === 'import-view') && !state.sourcesLoaded) {
           loadSources();
         }
@@ -2659,6 +2719,10 @@
         loadHealth();
         if (state.view === 'statistics-view') {
           statistics.load();
+          return;
+        }
+        if (state.view === 'discussions-view') {
+          discussions.refresh();
           return;
         }
         loadSources();

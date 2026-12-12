@@ -15,10 +15,11 @@ public sealed record DiscussionRecallItem(
 
 public sealed record DiscussionRevision(
     string Id, string Project, string ThreadId, int Revision, string SubmissionId,
-    string Summary, string SourceId, string Locator, string SubmittedBy, DateTimeOffset UpdatedAtUtc)
+    string Summary, string SourceId, string Locator, string SubmittedBy, DateTimeOffset UpdatedAtUtc,
+    bool CorrectedByOperator = false)
 {
     internal bool Matches(DiscussionRevisionSubmission submission) =>
-        Project == submission.Project && ThreadId == submission.ThreadId
+        !CorrectedByOperator && Project == submission.Project && ThreadId == submission.ThreadId
         && Revision - 1 == submission.ExpectedRevision && SubmissionId == submission.SubmissionId
         && Summary == submission.Summary && SourceId == submission.SourceId
         && Locator == submission.Locator && SubmittedBy == submission.SubmittedBy;
@@ -26,7 +27,14 @@ public sealed record DiscussionRevision(
     internal DiscussionRevisionReceipt Receipt => new(Project, ThreadId, Revision, SubmissionId);
 }
 
-public sealed record DiscussionThreadHead(string Id, string Project, string RevisionId);
+public sealed record DiscussionThreadHead(string Id, string Project, string RevisionId, bool IsRetired = false);
+
+public sealed record DiscussionThreadInspection(
+    string Project, string ThreadId, bool IsRetired, DiscussionRevision CurrentRevision,
+    IReadOnlyList<DiscussionRevision> HistoricalRevisions);
+
+public sealed record ForgottenDiscussionThread(string Id);
+public sealed record ForgottenDiscussionSubmission(string Id);
 
 public sealed class DiscussionRevisionAccessException()
     : Exception("The caller cannot access this discussion revision.");
@@ -51,13 +59,16 @@ public sealed class DiscussionRepository(
         if (!allowedSourceIds.Contains(submission.SourceId, StringComparer.Ordinal))
             throw new DiscussionRevisionAccessException();
 
-        var threadKey = AcceptedWorkIdentity.Hash(new { submission.Project, submission.ThreadId });
-        var submissionKey = AcceptedWorkIdentity.Hash(new { submission.Project, submission.SubmissionId });
+        var threadKey = ThreadKey(submission.Project, submission.ThreadId);
+        var submissionKey = SubmissionKey(submission.Project, submission.SubmissionId);
         await using var session = store.LightweightSession();
         await session.BeginTransactionAsync(cancellationToken);
         // Every writer acquires the submission lock before the thread lock.
         await LockAsync(session, SubmissionLockNamespace, submissionKey, cancellationToken);
         await LockAsync(session, ThreadLockNamespace, threadKey, cancellationToken);
+
+        if (await session.LoadAsync<ForgottenDiscussionThread>(threadKey, cancellationToken) is not null)
+            throw new DiscussionRevisionConflictException();
 
         var existing = await session.LoadAsync<DiscussionRevision>(submissionKey, cancellationToken);
         if (existing is not null)
@@ -65,14 +76,16 @@ public sealed class DiscussionRepository(
             RequireRevisionAccess(existing, submission.SubmittedBy, allowedSourceIds);
             return existing.Matches(submission) ? existing.Receipt : throw new DiscussionRevisionConflictException();
         }
+        await RequireUnusedSubmissionAsync(session, submissionKey, cancellationToken);
 
         var head = await session.LoadAsync<DiscussionThreadHead>(threadKey, cancellationToken);
         var currentRevision = 0;
         if (head is not null)
         {
-            var current = await session.LoadAsync<DiscussionRevision>(head.RevisionId, cancellationToken)
-                ?? throw new InvalidOperationException("The discussion head references a missing revision.");
+            var current = await LoadCurrentAsync(session, head, cancellationToken);
             RequireRevisionAccess(current, submission.SubmittedBy, allowedSourceIds);
+            if (head.IsRetired)
+                throw new DiscussionRevisionConflictException();
             currentRevision = current.Revision;
         }
         if (currentRevision != submission.ExpectedRevision || currentRevision == int.MaxValue)
@@ -87,11 +100,135 @@ public sealed class DiscussionRepository(
         return revision.Receipt;
     }
 
+    public async Task<DiscussionThreadInspection?> InspectAsync(
+        string project, string threadId, CancellationToken cancellationToken)
+    {
+        var threadKey = ThreadKey(project, threadId);
+        await using var session = store.LightweightSession();
+        await session.BeginTransactionAsync(cancellationToken);
+        await LockAsync(session, ThreadLockNamespace, threadKey, cancellationToken);
+
+        var head = await session.LoadAsync<DiscussionThreadHead>(threadKey, cancellationToken);
+        if (head is null)
+            return null;
+
+        var history = await ReadHistoryAsync(session, project, threadId, cancellationToken);
+        var current = history.Single(revision => revision.Id == head.RevisionId);
+        return new DiscussionThreadInspection(project, threadId, head.IsRetired, current,
+            history.Where(revision => revision.Id != head.RevisionId).ToArray());
+    }
+
+    public async Task<DiscussionRevisionReceipt?> CorrectAsync(
+        string project, string threadId, int expectedRevision, string submissionId, string summary,
+        CancellationToken cancellationToken)
+    {
+        var threadKey = ThreadKey(project, threadId);
+        var submissionKey = SubmissionKey(project, submissionId);
+        await using var session = store.LightweightSession();
+        await session.BeginTransactionAsync(cancellationToken);
+        await LockAsync(session, SubmissionLockNamespace, submissionKey, cancellationToken);
+        await LockAsync(session, ThreadLockNamespace, threadKey, cancellationToken);
+
+        var head = await session.LoadAsync<DiscussionThreadHead>(threadKey, cancellationToken);
+        if (head is null)
+            return null;
+
+        var existing = await session.LoadAsync<DiscussionRevision>(submissionKey, cancellationToken);
+        if (existing is not null)
+        {
+            if (existing.CorrectedByOperator && existing.ThreadId == threadId
+                && existing.Revision - 1 == expectedRevision && existing.Summary == summary)
+                return existing.Receipt;
+            throw new DiscussionRevisionConflictException();
+        }
+        await RequireUnusedSubmissionAsync(session, submissionKey, cancellationToken);
+
+        var current = await LoadCurrentAsync(session, head, cancellationToken);
+        if (head.IsRetired || current.Revision != expectedRevision || current.Revision == int.MaxValue)
+            throw new DiscussionRevisionConflictException();
+
+        var correction = current with
+        {
+            Id = submissionKey,
+            Revision = current.Revision + 1,
+            SubmissionId = submissionId,
+            Summary = summary,
+            UpdatedAtUtc = DateTimeOffset.UtcNow,
+            CorrectedByOperator = true
+        };
+        session.Insert(correction);
+        session.Store(head with { RevisionId = correction.Id });
+        await session.SaveChangesAsync(cancellationToken);
+        return correction.Receipt;
+    }
+
+    public async Task<bool> RetireAsync(
+        string project, string threadId, int expectedRevision, CancellationToken cancellationToken)
+    {
+        var threadKey = ThreadKey(project, threadId);
+        await using var session = store.LightweightSession();
+        await session.BeginTransactionAsync(cancellationToken);
+        await LockAsync(session, ThreadLockNamespace, threadKey, cancellationToken);
+
+        var head = await session.LoadAsync<DiscussionThreadHead>(threadKey, cancellationToken);
+        if (head is null)
+            return false;
+
+        var current = await LoadCurrentAsync(session, head, cancellationToken);
+        if (current.Revision != expectedRevision)
+            throw new DiscussionRevisionConflictException();
+        if (head.IsRetired)
+            return true;
+
+        session.Store(head with { IsRetired = true });
+        await session.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
+    public async Task<bool> ForgetAsync(
+        string project, string threadId, int expectedRevision, bool expectedRetired,
+        CancellationToken cancellationToken)
+    {
+        var threadKey = ThreadKey(project, threadId);
+        await using var session = store.LightweightSession();
+        await session.BeginTransactionAsync(cancellationToken);
+        await LockAsync(session, ThreadLockNamespace, threadKey, cancellationToken);
+
+        var head = await session.LoadAsync<DiscussionThreadHead>(threadKey, cancellationToken);
+        if (head is null)
+            return false;
+
+        var current = await LoadCurrentAsync(session, head, cancellationToken);
+        if (current.Revision != expectedRevision || head.IsRetired != expectedRetired)
+            throw new DiscussionRevisionConflictException();
+
+        var history = await ReadHistoryAsync(session, project, threadId, cancellationToken);
+        foreach (var revision in history)
+        {
+            session.Insert(new ForgottenDiscussionSubmission(revision.Id));
+            session.Delete<DiscussionRevision>(revision.Id);
+        }
+        session.Insert(new ForgottenDiscussionThread(threadKey));
+        session.Delete<DiscussionThreadHead>(threadKey);
+        await session.SaveChangesAsync(cancellationToken);
+        return true;
+    }
+
     public async Task<IReadOnlyList<DiscussionRecallItem>> RecallAsync(
         string project, string query, int limit, IReadOnlyCollection<string> allowedSourceIds,
         CancellationToken cancellationToken)
     {
         if (allowedSourceIds.Count == 0) return [];
+        return await RecallCoreAsync(project, query, limit, allowedSourceIds.ToArray(), cancellationToken);
+    }
+
+    public Task<IReadOnlyList<DiscussionRecallItem>> RecallAsync(
+        string project, string query, int limit, CancellationToken cancellationToken) =>
+        RecallCoreAsync(project, query, limit, null, cancellationToken);
+
+    private async Task<IReadOnlyList<DiscussionRecallItem>> RecallCoreAsync(
+        string project, string query, int limit, string[]? allowedSourceIds, CancellationToken cancellationToken)
+    {
         await store.Storage.Database.EnsureStorageExistsAsync(typeof(DiscussionRevision), cancellationToken);
         await store.Storage.Database.EnsureStorageExistsAsync(typeof(DiscussionThreadHead), cancellationToken);
         var candidates = await ReadRecallCandidatesAsync(project, query, limit, allowedSourceIds, cancellationToken);
@@ -108,6 +245,37 @@ public sealed class DiscussionRepository(
             return LexicalMatches(current, limit);
 
         return lexical.Concat(semantic).ToArray();
+    }
+
+    public async Task WithCurrentRecallAsync(
+        string project, IReadOnlyList<DiscussionRecallItem> candidates,
+        Func<IReadOnlyList<DiscussionRecallItem>, CancellationToken, Task> write, CancellationToken cancellationToken)
+    {
+        if (candidates.Count == 0)
+        {
+            await write([], cancellationToken);
+            return;
+        }
+
+        await using var session = store.LightweightSession();
+        await session.BeginTransactionAsync(cancellationToken);
+        var threadKeys = candidates.ToDictionary(item => item.ThreadId, item => ThreadKey(project, item.ThreadId),
+            StringComparer.Ordinal);
+        foreach (var key in threadKeys.Values.Order(StringComparer.Ordinal))
+            await LockAsync(session, ThreadLockNamespace, key, cancellationToken, shared: true);
+
+        var current = new List<DiscussionRecallItem>(candidates.Count);
+        foreach (var candidate in candidates)
+        {
+            var head = await session.LoadAsync<DiscussionThreadHead>(threadKeys[candidate.ThreadId], cancellationToken);
+            if (head is null || head.IsRetired)
+                continue;
+
+            var revision = await LoadCurrentAsync(session, head, cancellationToken);
+            if (revision.Revision == candidate.Revision)
+                current.Add(candidate);
+        }
+        await write(current, cancellationToken);
     }
 
     private static async Task<IReadOnlyList<DiscussionRecallItem>> RankSemanticAsync(
@@ -139,7 +307,7 @@ public sealed class DiscussionRepository(
     }
 
     private async Task<List<RecallCandidate>> ReadRecallCandidatesAsync(
-        string project, string query, int limit, IReadOnlyCollection<string> allowedSourceIds,
+        string project, string query, int limit, string[]? allowedSourceIds,
         CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
@@ -152,8 +320,9 @@ public sealed class DiscussionRepository(
                 from {{schema}}.mt_doc_discussionthreadhead as head
                 join {{schema}}.mt_doc_discussionrevision as revision on revision.id = head.data ->> 'RevisionId'
                 where head.data ->> 'Project' collate "C" = @project
+                    and head.data ->> 'IsRetired' is distinct from 'true'
                     and revision.data ->> 'Project' collate "C" = @project
-                    and revision.data ->> 'SourceId' collate "C" = any(@sources)
+                    and (@all_sources or revision.data ->> 'SourceId' collate "C" = any(@sources))
             ),
             search as (
                 select data, to_tsvector('english', data ->> 'Summary') as terms,
@@ -173,7 +342,8 @@ public sealed class DiscussionRepository(
         command.Parameters.AddWithValue("query", query);
         command.Parameters.AddWithValue("include_semantic", embeddingProvider is not null);
         command.Parameters.AddWithValue("limit", embeddingProvider is null ? limit : Math.Max(limit, MaximumSemanticCandidates + 1));
-        command.Parameters.AddWithValue("sources", allowedSourceIds.ToArray());
+        command.Parameters.AddWithValue("all_sources", allowedSourceIds is null);
+        command.Parameters.AddWithValue("sources", allowedSourceIds ?? []);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         var items = new List<RecallCandidate>();
         while (await reader.ReadAsync(cancellationToken))
@@ -214,11 +384,34 @@ public sealed class DiscussionRepository(
         string project, string threadId, CancellationToken cancellationToken)
     {
         await using var session = store.QuerySession();
-        return await session.Query<DiscussionRevision>()
+        return await ReadHistoryAsync(session, project, threadId, cancellationToken);
+    }
+
+    private static async Task<IReadOnlyList<DiscussionRevision>> ReadHistoryAsync(
+        IQuerySession session, string project, string threadId, CancellationToken cancellationToken) =>
+        await session.Query<DiscussionRevision>()
             .Where(revision => revision.Project == project && revision.ThreadId == threadId)
             .OrderBy(revision => revision.Revision)
             .ToListAsync(cancellationToken);
+
+    private static async Task<DiscussionRevision> LoadCurrentAsync(
+        IQuerySession session, DiscussionThreadHead head, CancellationToken cancellationToken) =>
+        await session.LoadAsync<DiscussionRevision>(head.RevisionId, cancellationToken)
+        ?? throw new InvalidOperationException("The discussion head references a missing revision.");
+
+    private static async Task RequireUnusedSubmissionAsync(
+        IQuerySession session, string submissionKey, CancellationToken cancellationToken)
+    {
+        // Check after checking the revision so a concurrent forget cannot clear both checks.
+        if (await session.LoadAsync<ForgottenDiscussionSubmission>(submissionKey, cancellationToken) is not null)
+            throw new DiscussionRevisionConflictException();
     }
+
+    private static string ThreadKey(string project, string threadId) =>
+        AcceptedWorkIdentity.Hash(new { Project = project, ThreadId = threadId });
+
+    private static string SubmissionKey(string project, string submissionId) =>
+        AcceptedWorkIdentity.Hash(new { Project = project, SubmissionId = submissionId });
 
     private static void RequireRevisionAccess(
         DiscussionRevision revision, string caller, IReadOnlyCollection<string> allowedSourceIds)
@@ -228,10 +421,12 @@ public sealed class DiscussionRepository(
     }
 
     private static async Task LockAsync(
-        IDocumentSession session, int lockNamespace, string key, CancellationToken cancellationToken)
+        IDocumentSession session, int lockNamespace, string key, CancellationToken cancellationToken, bool shared = false)
     {
         await using var command = session.Connection.CreateCommand();
-        command.CommandText = "select pg_advisory_xact_lock(@namespace, hashtext(@key))";
+        command.CommandText = shared
+            ? "select pg_advisory_xact_lock_shared(@namespace, hashtext(@key))"
+            : "select pg_advisory_xact_lock(@namespace, hashtext(@key))";
         command.Parameters.AddWithValue("namespace", lockNamespace);
         command.Parameters.AddWithValue("key", key);
         await command.ExecuteNonQueryAsync(cancellationToken);

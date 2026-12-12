@@ -24,6 +24,8 @@ public static class WorkbenchPersistenceExtensions
             options.Schema.For<RetrievalStatistics>();
             options.Schema.For<DiscussionRevision>();
             options.Schema.For<DiscussionThreadHead>();
+            options.Schema.For<ForgottenDiscussionThread>();
+            options.Schema.For<ForgottenDiscussionSubmission>();
         })
         .UseLightweightSessions()
         .UseNpgsqlDataSource();

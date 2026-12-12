@@ -214,7 +214,10 @@ revision's source, and the caller must match its submitter. HTTP 200 returns `pr
 `threadId`, the positive integer `revision` and `submissionId`. Retry an
 uncertain write with the identical body to recover its original receipt.
 A stale expected revision or conflicting reuse of a submission ID returns
-HTTP 409. Discussion history is stored separately from ordinary knowledge.
+HTTP 409. A retired thread rejects new revisions. Forgetting removes the history
+and invalidates old receipts for that thread. For operator controls and the
+joint trial fixture, see [discussion lifecycle](discussion-lifecycle.md).
+Discussion history is stored separately from ordinary knowledge.
 
 ### `POST /api/discussions/recall`
 

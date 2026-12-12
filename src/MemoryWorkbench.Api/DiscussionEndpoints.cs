@@ -44,19 +44,51 @@ internal static class DiscussionEndpoints
 
         var items = await repository.RecallAsync(
             request.Project, request.Query, request.Limit.Value, grant.SourceIds, cancellationToken);
-        // A matching item that cannot fit is a size error, not an empty match set.
-        var minimumCount = Math.Min(items.Count, 1);
-        for (var count = items.Count; count >= minimumCount; count--)
-        {
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(
-                new { project = request.Project, items = items.Take(count) }, jsonOptions.Value.SerializerOptions);
-            if (bytes.Length <= MaximumRecallResponseBytes)
-            {
-                return Results.Bytes(bytes, "application/json");
-            }
-        }
+        return CreateRecallResponse(repository, request.Project, items, jsonOptions.Value.SerializerOptions);
+    }
 
-        return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+    internal static IResult CreateRecallResponse(DiscussionRepository repository, string project,
+        IReadOnlyList<DiscussionRecallItem> items, JsonSerializerOptions options) =>
+        new RecallResponse(repository, project, items, options);
+
+    private sealed class RecallResponse(DiscussionRepository repository, string project,
+        IReadOnlyList<DiscussionRecallItem> items, JsonSerializerOptions options) : IResult
+    {
+        private static readonly TimeSpan ResponseWriteTimeout = TimeSpan.FromSeconds(5);
+
+        public async Task ExecuteAsync(HttpContext context)
+        {
+            await repository.WithCurrentRecallAsync(project, items, async (current, cancellationToken) =>
+            {
+                // A matching item that cannot fit is a size error, not an empty match set.
+                var minimumCount = Math.Min(current.Count, 1);
+                for (var count = current.Count; count >= minimumCount; count--)
+                {
+                    var bytes = JsonSerializer.SerializeToUtf8Bytes(
+                        new { project, items = current.Take(count) }, options);
+                    if (bytes.Length > MaximumRecallResponseBytes)
+                        continue;
+
+                    using var writeDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    writeDeadline.CancelAfter(ResponseWriteTimeout);
+                    var response = context.Response;
+                    response.ContentType = "application/json";
+                    response.ContentLength = bytes.Length;
+                    try
+                    {
+                        await response.Body.WriteAsync(bytes, writeDeadline.Token);
+                        await response.Body.FlushAsync(writeDeadline.Token);
+                    }
+                    catch (OperationCanceledException) when (writeDeadline.IsCancellationRequested)
+                    {
+                        context.Abort();
+                    }
+                    return;
+                }
+
+                context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            }, context.RequestAborted);
+        }
     }
 
     private static async Task<IResult> SubmitAsync(
@@ -101,13 +133,13 @@ internal static class DiscussionEndpoints
         }
     }
 
-    private static bool IsExactScope([NotNullWhen(true)] string? project) =>
+    internal static bool IsExactScope([NotNullWhen(true)] string? project) =>
         IsExactValue(project, MemoryScope.MaximumScopeLength) && MemoryScope.TryParse(project, out _, out _);
 
-    private static bool IsExactValue([NotNullWhen(true)] string? value, int maximumLength = int.MaxValue) =>
+    internal static bool IsExactValue([NotNullWhen(true)] string? value, int maximumLength = int.MaxValue) =>
         IsText(value, maximumLength) && string.Equals(value, value.Trim(), StringComparison.Ordinal);
 
-    private static bool IsText([NotNullWhen(true)] string? value, int maximumLength, bool allowMultiline = false)
+    internal static bool IsText([NotNullWhen(true)] string? value, int maximumLength, bool allowMultiline = false)
     {
         if (string.IsNullOrWhiteSpace(value) || value.Length > maximumLength)
         {
