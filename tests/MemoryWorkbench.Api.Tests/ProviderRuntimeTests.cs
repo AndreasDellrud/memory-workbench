@@ -32,13 +32,13 @@ public sealed partial class CompanionAccessTests
             var agy = Path.Combine(fixture.Root, "agy");
             File.Move(primary, agy);
             var alternate = fixture.WriteCli($$"""
-                cat >/dev/null
-                case "$*" in
-                  *--model=gpt-6.2-sol*)
+                prompt=$(cat)
+                case "$*:$prompt" in
+                  *--model=gpt-6.2-sol*":Assess each claim"*)
                     echo verification >> '{{log}}'
                     echo '[{"id":"{{claim.Id}}","outcome":"Supported","path":"claim.txt","firstLine":1,"lastLine":1,"quote":"one","rationale":"Exact match."}]' ;;
-                  *'-m gpt-6.2-sol'*) echo fallback >> '{{log}}'; echo '{}' ;;
-                  *'-m '*) exit 2 ;;
+                  *--model=gpt-6.2-sol*) echo fallback >> '{{log}}'; echo '{}' ;;
+                  *--model=*) exit 2 ;;
                   *) echo default >> '{{log}}'; echo '{}' ;;
                 esac
                 """);
@@ -134,6 +134,23 @@ public sealed partial class CompanionAccessTests
                 Assert.Equal("copilot", attempt.GetProperty("provider").GetString());
                 Assert.False(attempt.GetProperty("fallbackUsed").GetBoolean());
             }
+
+            // A saved choice must not bypass either role's subscription boundary.
+            // Neither the synthetic custom executable nor a fallback should start.
+            var config = app.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
+            config["SemanticCurator:CodexAuthFile"] = "/missing/auth.json";
+            config["Verifier:CodexAuthFile"] = "/missing/auth.json";
+            var calls = File.ReadAllLines(log);
+            var subscription = new { provider = "codex", fallbackProvider = "agy" };
+            await Save("curator", subscription);
+            await Save("verifier", subscription);
+            await WaitForRunAsync(client, "batch", await Queue(1));
+            var isolated = await app.Services.GetRequiredService<ProviderSettings>().VerifierAsync(default);
+            Assert.Equal("repository-verifier:codex:gpt-6.2-sol", isolated.Route!.Current.Identity);
+            await isolated.ExamineAsync("example", [claim], default);
+            Assert.Equal(calls, File.ReadAllLines(log));
+            var afterFailure = await client.GetStringAsync("/api/dashboard");
+            Assert.DoesNotContain("/missing/auth.json", afterFailure);
         });
     }
 }

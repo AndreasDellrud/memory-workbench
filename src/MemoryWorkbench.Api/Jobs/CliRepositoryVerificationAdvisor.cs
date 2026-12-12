@@ -26,12 +26,14 @@ internal sealed class CliRepositoryVerificationAdvisor
     private readonly string? provider;
     private readonly string? executable;
     private readonly string? model;
+    private readonly string? codexAuthFile;
     private readonly int timeoutSeconds;
 
     internal CliRepositoryVerificationAdvisor(IConfigurationSection options)
     {
         provider = options["Provider"]?.Trim().ToLowerInvariant();
-        model = options["Model"]?.Trim();
+        codexAuthFile = options["CodexAuthFile"];
+        model = CodexAdvisorProcess.EffectiveModel(provider, options["Model"]?.Trim(), codexAuthFile);
         timeoutSeconds = int.TryParse(options["TimeoutSeconds"], out var seconds) ? Math.Clamp(seconds, 1, 60) : 15;
 
         if (provider is null || !AllowedProviders(options).Contains(provider))
@@ -95,16 +97,7 @@ internal sealed class CliRepositoryVerificationAdvisor
                     stdin = null;
                     break;
                 case "codex":
-                    info.Environment["CODEX_HOME"] = directory.Path;
-                    CopyEnvironment(info, "OPENAI_API_KEY", "CODEX_API_KEY");
-                    AddArguments("-a", "never", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
-                        "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
-                        "--disable", "shell_tool", "--disable", "shell_snapshot", "--disable", "hooks",
-                        "--disable", "plugins", "--disable", "skill_mcp_dependency_install",
-                        "-c", "web_search=\"disabled\"", "-c", "shell_environment_policy.inherit=none");
-                    if (!string.IsNullOrEmpty(model))
-                        AddArguments($"--model={model}");
-                    AddArguments("-");
+                    CodexAdvisorProcess.Configure(info, model, codexAuthFile);
                     break;
                 case "copilot":
                     info.Environment["COPILOT_HOME"] = directory.Path;

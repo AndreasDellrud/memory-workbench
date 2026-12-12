@@ -59,7 +59,7 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
     // Public model IDs only. Never infer choices from a local CLI profile or expose an arbitrary configured model.
     private static readonly Dictionary<string, string[]> Models = new()
     {
-        ["codex"] = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-sol"],
+        ["codex"] = ["gpt-6.3-astra", CodexAdvisorProcess.SubscriptionDefault, "gpt-6.1-sol"],
         ["agy"] = ["gemini-3.1-pro", "gemini-3-flash"],
         ["copilot"] = ["gpt-5.4", "claude-sonnet-4.6"]
     };
@@ -133,6 +133,7 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
         new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Verifier:Provider"] = provider,
+            ["Verifier:CodexAuthFile"] = configuration["Verifier:CodexAuthFile"],
             ["Verifier:Model"] = model,
             ["Verifier:Executable"] = Executable("verifier", provider),
             ["Verifier:AllowedProviders"] = string.Join(',', Allowed("verifier")),
@@ -172,12 +173,16 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
 
     private ProviderRoute<T> Route<T>(ProviderPreference choice, Func<string, string?, Action, Action, T> create) where T : class
     {
-        T Build(string provider, string? model, bool fallback, Action quota) =>
-            create(provider, model, () =>
+        T Build(string provider, string? model, bool fallback, Action quota)
+        {
+            var section = choice.Id == "curator" ? "SemanticCurator" : "Verifier";
+            model = CodexAdvisorProcess.EffectiveModel(provider, model, configuration[$"{section}:CodexAuthFile"]);
+            return create(provider, model, () =>
             {
                 var hidden = Hidden(provider, model);
                 attempts[choice.Id] = new(provider, hidden ? null : model, hidden, fallback, DateTimeOffset.UtcNow);
             }, quota);
+        }
 
         return new(quota => Build(choice.Provider, choice.Model, false, quota),
             choice.FallbackProvider is { } other ? quota => Build(other, choice.FallbackModel, true, quota) : null);

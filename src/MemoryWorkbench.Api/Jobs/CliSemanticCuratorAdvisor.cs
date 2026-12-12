@@ -13,6 +13,7 @@ public sealed record SemanticCuratorOptions
     public string Provider { get; init; } = "agy";
     public string AllowedProviders { get; init; } = DefaultAllowedProviders;
     public string? Executable { get; init; }
+    internal string? CodexAuthFile { get; init; }
     public string? Model { get; init; }
     public string? Effort { get; init; } = "low";
     public int TimeoutSeconds { get; init; } = 30;
@@ -87,6 +88,7 @@ public sealed class CliSemanticCuratorAdvisor(
         };
         return options with
         {
+            CodexAuthFile = section["CodexAuthFile"],
             Executable = section["Executable"]?.Trim(),
             Model = section["Model"]?.Trim(),
             Effort = string.IsNullOrWhiteSpace(section["Effort"]) ? "low" : section["Effort"]!.Trim(),
@@ -168,9 +170,10 @@ public sealed class CliSemanticCuratorAdvisor(
             var allowedTagIds = candidateBatch.Where(record => record.Tags.Length == 0)
                 .Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
             var allowedTargetIds = activeBatch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
-            var advisorIdentity = string.IsNullOrWhiteSpace(options.Model)
+            var model = CodexAdvisorProcess.EffectiveModel(provider, options.Model, options.CodexAuthFile);
+            var advisorIdentity = string.IsNullOrWhiteSpace(model)
                 ? $"semantic-curator:{provider}"
-                : $"semantic-curator:{provider}:{options.Model}";
+                : $"semantic-curator:{provider}:{model}";
 
             return new SemanticCuratorAdvice(
                 role == MaintenanceRole.Curator
@@ -301,20 +304,19 @@ public sealed class CliSemanticCuratorAdvisor(
         int timeoutSeconds,
         CancellationToken cancellationToken)
     {
-        string? stdinPayload = null;
         if (provider == "codex")
         {
-            startInfo.ArgumentList.Add("exec");
-            startInfo.ArgumentList.Add("--sandbox");
-            startInfo.ArgumentList.Add("read-only");
-            startInfo.ArgumentList.Add("--color");
-            startInfo.ArgumentList.Add("never");
-            if (!string.IsNullOrWhiteSpace(options.Model))
+            var directory = Directory.CreateTempSubdirectory("mwb-codex-curator-");
+            try
             {
-                startInfo.ArgumentList.Add("-m");
-                startInfo.ArgumentList.Add(options.Model);
+                startInfo.WorkingDirectory = directory.FullName;
+                CodexAdvisorProcess.Configure(startInfo, options.Model, options.CodexAuthFile);
+                return await RunProcessAsync(startInfo, prompt, timeoutSeconds, cancellationToken);
             }
-            stdinPayload = prompt;
+            finally
+            {
+                directory.Delete(recursive: true);
+            }
         }
         else
         {
@@ -341,7 +343,7 @@ public sealed class CliSemanticCuratorAdvisor(
             startInfo.ArgumentList.Add($"-p={prompt}");
         }
 
-        return await RunProcessAsync(startInfo, stdinPayload, timeoutSeconds, cancellationToken);
+        return await RunProcessAsync(startInfo, null, timeoutSeconds, cancellationToken);
     }
 
     private async Task<string> RunProcessAsync(

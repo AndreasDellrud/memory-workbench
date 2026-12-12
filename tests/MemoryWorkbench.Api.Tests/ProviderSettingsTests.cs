@@ -117,6 +117,9 @@ public sealed partial class CompanionAccessTests
             {
                 using var client = app.CreateClient();
                 var token = await GetOperatorTokenAsync(client);
+                using var initial = await PutProviderSettingsAsync(client, "verifier", token,
+                    JsonContent.Create(new { provider = "codex" }));
+                initial.EnsureSuccessStatusCode();
                 var baseline = await client.GetFromJsonAsync<JsonElement>("/api/dashboard");
                 AssertProviderSelection(baseline.GetProperty("semanticCurator"), "agy");
                 AssertProviderSelection(baseline.GetProperty("verifier"), "codex");
@@ -180,7 +183,8 @@ public sealed partial class CompanionAccessTests
             .UseSetting("SemanticCurator:Provider", "agy")
             .UseSetting("SemanticCurator:AllowedProviders", "agy,codex")
             .UseSetting("Verifier:Enabled", "false")
-            .UseSetting("Verifier:Provider", "codex")
+            .UseSetting("Verifier:Provider", "copilot")
+            .UseSetting("Verifier:Executable", "/bin/true")
             .UseSetting("Verifier:AllowedProviders", "copilot,codex")
             .UseSetting("Verifier:ScopeRepositories:Synthetic", "/private/checkout")
             .ConfigureServices(services => services.AddSingleton<IStartupFilter>(new AddressFilter(IPAddress.Loopback))));

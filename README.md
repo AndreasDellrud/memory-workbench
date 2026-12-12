@@ -268,10 +268,11 @@ with excerpts from the current memory scope.
 
 Open **Providers** on the operator dashboard. Save **Semantic Curator**
 (including tag backfill) and **Tier 2 Verifier** independently. Choose **Provider
-default** to omit the model argument, including when a service model was previously
-configured. The model lists are static, provider-specific choices. Account access
-and installed CLI support can vary. A private service model appears as **Local
-model**. Select a listed model or the default before replacing that setting.
+default** to clear a previous model override. Subscription-backed Codex then uses
+`gpt-6.2-sol`. Other providers receive no model argument. The model
+lists are static, provider-specific choices. Account access and installed CLI
+support can vary. A private service model appears as **Local model**. Select a
+listed model or the default before replacing that setting.
 
 Each save replaces just that role's preference in the local Workbench PostgreSQL
 database. The worker reads it at the start of the next maintenance run, with no
@@ -299,7 +300,20 @@ After deploying the API and its static assets, check `GET /api/dashboard`.
 Both roles default to `agy,codex`. Keep that allowlist on the personal workstation.
 Other deployments that authorize Copilot must explicitly allow it for each role.
 Confirm Codex works in each role's service environment before changing the defaults.
-The verifier uses an isolated home and cannot assume an interactive login is available.
+For subscription access, configure the API service with both
+`SemanticCurator__CodexAuthFile` and `Verifier__CodexAuthFile` pointing to the
+absolute path of the existing ChatGPT subscription's `auth.json`. Use a private,
+non-symlink file (mode 0600 or 0400) readable by the service user. Keep credentials
+out of the repository and operator requests. Restart the service to apply these
+environment settings. Preserve role enablement and the verifier's scope mappings.
+
+This requires Linux, the system `/usr/bin/codex`, `/usr/bin/bwrap`, permission to
+create a bubblewrap sandbox, and outbound subscription access. Each invocation
+mounts the login read-only with disposable homes and a text-only model catalog.
+Advisors do not inherit API keys, refresh the login or use the interactive home.
+An expired login requires renewal outside Workbench. A failed login cannot trigger
+quota fallback. The dashboard's executable check does not verify authentication.
+Check the effective model under the last attempt and confirm usable output.
 
 Both `semanticCurator` and `verifier` expose `allowedProviders`, `models`,
 `enabled`, `active`, `executableAvailable` and `lastAttempt`. Confirm that

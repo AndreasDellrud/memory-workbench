@@ -10,6 +10,36 @@ namespace MemoryWorkbench.Api.Tests;
 
 public sealed class CliRepositoryVerificationAdvisorTests
 {
+    [Fact]
+    public async Task CodexCuratorUsesPrivateNonRepositoryDirectoryAndStdin()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var candidate = Input().Candidate;
+        using var stub = new StubCli($$"""
+            set -eu
+            test "$PWD" = "$HOME"
+            test "$PWD" = "$CODEX_HOME"
+            test "$PWD" = "$TMPDIR"
+            test ! -e .git
+            printf '%s' "$PWD" > "${0%/*}/cwd"
+            printf '%s\n' "$@" > "${0%/*}/args"
+            cat > "${0%/*}/stdin"
+            printf '%s' '{"assessments":[],"tagProposals":[{"memoryId":"{{candidate.Id}}","tags":["example"],"rationale":"Example tag"}]}'
+            """);
+        var advisor = new CliSemanticCuratorAdvisor(new SemanticCuratorOptions
+        {
+            Enabled = true, Provider = "codex", Executable = stub.Executable
+        });
+        var result = await advisor.AdviseAsync(candidate.Project, MaintenanceRole.Curator, [candidate], [], []);
+        Assert.Equal(candidate.Id, Assert.Single(result.TagProposals).MemoryId);
+        Assert.Contains("--skip-git-repo-check", stub.Read("args"));
+        Assert.DoesNotContain(candidate.Id, stub.Read("args"));
+        Assert.Contains(candidate.Id, stub.Read("stdin"));
+        Assert.False(Directory.Exists(stub.Read("cwd")));
+    }
+
     [Theory]
     [InlineData("agy", "--sandbox", "--mode", "plan", "--output-format")]
     [InlineData("codex", "--sandbox", "read-only", "--ephemeral", "--ignore-user-config")]
