@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using MemoryWorkbench.Core;
 
@@ -11,6 +12,7 @@ public sealed record RepositoryVerifierStatus(bool Enabled, bool Active, string?
 
 public sealed class RepositoryVerifier(IConfiguration configuration, TimeProvider? timeProvider = null)
 {
+    internal ProviderRoute<CliRepositoryVerificationAdvisor>? Route { get; init; }
     internal const string SourceType = "git";
     private const string PolicyVersion = "repository-verifier/v1";
     private const int BatchSize = 8;
@@ -41,7 +43,7 @@ public sealed class RepositoryVerifier(IConfiguration configuration, TimeProvide
         var repositoryPath = repositories.AsEnumerable()
             .FirstOrDefault(entry => string.Equals(entry.Key, $"{repositories.Path}:{scope}", StringComparison.Ordinal)).Value;
         var advisor = bool.TryParse(configuration["Verifier:Enabled"], out var enabled) && enabled
-            ? new CliRepositoryVerificationAdvisor(configuration.GetSection("Verifier"))
+            ? Route ?? new ProviderRoute<CliRepositoryVerificationAdvisor>(_ => new(configuration.GetSection("Verifier")), null)
             : null;
 
         var results = new List<TrustedVerificationExamination>();
@@ -100,13 +102,14 @@ public sealed class RepositoryVerifier(IConfiguration configuration, TimeProvide
             if (advisor is null || pending.Count == 0 || token.IsCancellationRequested)
                 continue;
 
-            var verdicts = await advisor.AdviseAsync(pending.Select(item => item.Input).ToArray(), token, cancellationToken);
+            var inputs = pending.Select(item => item.Input).ToArray();
+            var verdicts = await advisor.RunAsync(cli => cli.AdviseAsync(inputs, token, cancellationToken), token);
             foreach (var (index, input) in pending)
             {
                 if (verdicts.TryGetValue(input.Candidate.Id, out var verdict))
                 {
                     results[index] = Examined(input.Candidate, input, verdict.FirstLine, verdict.LastLine, verdict.Outcome,
-                        advisor.Identity, verdict.Rationale);
+                        advisor.Current.Identity, verdict.Rationale);
                 }
             }
         }
@@ -366,6 +369,8 @@ internal sealed partial class RepositorySnapshot(string gitDirectory, string com
 
 internal static class VerificationProcess
 {
+    private const int MaximumDiagnosticBytes = 8 * 1024;
+
     internal static ProcessStartInfo Create(string executable, string workingDirectory)
     {
         var info = new ProcessStartInfo(executable)
@@ -381,7 +386,8 @@ internal static class VerificationProcess
         return info;
     }
 
-    internal static async Task<byte[]?> RunAsync(ProcessStartInfo info, int maxBytes, string? prompt, CancellationToken token)
+    internal static async Task<byte[]?> RunAsync(ProcessStartInfo info, int maxBytes, string? prompt,
+        CancellationToken token, string? provider = null, Action? onAttempt = null, Action? onQuota = null)
     {
         token.ThrowIfCancellationRequested();
         using var process = Process.Start(info) ?? throw new InvalidOperationException("Could not start verifier process.");
@@ -398,10 +404,26 @@ internal static class VerificationProcess
             }
         });
 
-        var stdout = ReadAsync();
-        await Task.WhenAll(stdout, process.StandardError.BaseStream.CopyToAsync(Stream.Null, stop.Token),
-            SendAsync(), process.WaitForExitAsync(stop.Token)).WaitAsync(token);
-        return process.ExitCode == 0 ? await stdout : null;
+        try
+        {
+            onAttempt?.Invoke();
+            var stdout = ReadAsync();
+            var quotaFailure = ReadQuotaFailureAsync(process.StandardError.BaseStream,
+                onQuota is null ? null : provider, stop.Token);
+            var sent = TryWritePromptAsync(process.StandardInput, prompt, stop.Token);
+            await Task.WhenAll(stdout, quotaFailure, sent, process.WaitForExitAsync(stop.Token)).WaitAsync(token);
+            stop.Token.ThrowIfCancellationRequested();
+            if (process.ExitCode == 0)
+                return await sent ? await stdout : null;
+            if (await quotaFailure)
+                onQuota?.Invoke();
+            return null;
+        }
+        catch
+        {
+            stop.Cancel();
+            throw;
+        }
 
         async Task<byte[]?> ReadAsync()
         {
@@ -420,12 +442,125 @@ internal static class VerificationProcess
                 output.Write(buffer, 0, count);
             }
         }
+    }
 
-        async Task SendAsync()
+    internal static async Task<bool> TryWritePromptAsync(StreamWriter input, string? prompt, CancellationToken token)
+    {
+        try
         {
             if (prompt is not null)
-                await process.StandardInput.WriteAsync(prompt.AsMemory(), stop.Token);
-            await process.StandardInput.DisposeAsync();
+            {
+                await input.WriteAsync(prompt.AsMemory(), token);
+                await input.FlushAsync(token);
+            }
+            await input.DisposeAsync();
+            return true;
         }
+        catch (IOException)
+        {
+            // A provider can exit with its own diagnostic before it finishes reading the prompt.
+            return false;
+        }
+    }
+
+    internal static async Task<bool> ReadQuotaFailureAsync(Stream stderr, string? provider, CancellationToken token)
+    {
+        if (provider is null)
+        {
+            await stderr.CopyToAsync(Stream.Null, token);
+            return false;
+        }
+
+        var buffer = new byte[MaximumDiagnosticBytes + 1];
+        var length = 0;
+        while (length < buffer.Length)
+        {
+            var read = await stderr.ReadAsync(buffer.AsMemory(length), token);
+            if (read == 0)
+                return IsQuotaDiagnostic(provider, Encoding.UTF8.GetString(buffer, 0, length).Trim());
+            length += read;
+        }
+
+        // An oversized diagnostic is ambiguous. Drain the pipe so the process can still exit.
+        await stderr.CopyToAsync(Stream.Null, token);
+        return false;
+    }
+
+    private static bool IsQuotaDiagnostic(string provider, string diagnostic)
+    {
+        if (diagnostic.StartsWith("ERROR: ", StringComparison.OrdinalIgnoreCase))
+            diagnostic = diagnostic[7..];
+
+        if ((provider, diagnostic) is
+            ("agy", "Quota exceeded" or "Quota exceeded.") or
+            ("codex", "You've hit your usage limit." or
+                "You exceeded your current quota, please check your plan and billing details.") or
+            ("copilot", "You have exceeded your premium request allowance."))
+            return true;
+
+        if (!diagnostic.StartsWith('{'))
+            return false;
+
+        try
+        {
+            using var document = JsonDocument.Parse(diagnostic, new() { MaxDepth = 16 });
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var properties = root.EnumerateObject().ToArray();
+            if (properties.Length != 1
+                || !(properties[0].Name == "error" || provider == "codex" && properties[0].Name == "detail")
+                || !HasUniqueProperties(properties[0].Value))
+                return false;
+
+            var error = properties[0].Value;
+            if (error.TryGetProperty("status", out var status)
+                && !(status.ValueKind == JsonValueKind.String && status.ValueEquals("RESOURCE_EXHAUSTED")
+                    || status.ValueKind == JsonValueKind.Number && status.TryGetInt32(out var number) && number == 429))
+                return false;
+
+            if (provider == "agy" && error.TryGetProperty("details", out _))
+                return !error.TryGetProperty("type", out _) && HasGoogleQuotaReason(error);
+
+            var identifiers = error.EnumerateObject().Where(property => property.Name is "code" or "type").ToArray();
+            return identifiers.Length > 0 && identifiers.All(property =>
+                property.Value.ValueKind == JsonValueKind.String
+                && (provider, property.Value.GetString()) is
+                    ("agy", "QUOTA_EXCEEDED" or "QUOTA_EXHAUSTED") or
+                    ("codex", "insufficient_quota" or "usage_limit_reached") or
+                    ("copilot", "premium_request_quota_exceeded"));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasGoogleQuotaReason(JsonElement error)
+    {
+        if (!error.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.Number
+            || !code.TryGetInt32(out var number) || number != 429
+            || !error.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String
+            || !status.ValueEquals("RESOURCE_EXHAUSTED")
+            || !error.TryGetProperty("details", out var details) || details.ValueKind != JsonValueKind.Array)
+            return false;
+
+        var reasons = details.EnumerateArray().Where(detail =>
+            HasUniqueProperties(detail) && detail.TryGetProperty("@type", out var type)
+                && type.ValueKind == JsonValueKind.String
+                && type.ValueEquals("type.googleapis.com/google.rpc.ErrorInfo")).ToArray();
+        return reasons.Length == 1 && reasons[0].TryGetProperty("reason", out var reason)
+            && reason.ValueKind == JsonValueKind.String
+            && reason.GetString() is "QUOTA_EXCEEDED" or "QUOTA_EXHAUSTED";
+    }
+
+    private static bool HasUniqueProperties(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object)
+            return false;
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        return value.EnumerateObject().All(property => names.Add(property.Name));
     }
 }

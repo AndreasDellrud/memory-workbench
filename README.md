@@ -262,11 +262,76 @@ provider leaves deterministic curation in use.
 Copilot runs non-interactively with model tools disabled and temporary CLI state.
 Supply its authorized `COPILOT_GITHUB_TOKEN` through the service environment
 using your approved credential setup. The selected CLI receives a bounded prompt
-with excerpts from the current memory scope. The UI badge and
-`GET /api/dashboard` show configuration status. The dashboard returns a
-`sources` array and a `semanticCurator` object with `enabled`, `active`,
-`provider`, `allowedProviders` and `reason`. Active means the configuration
-permits the advisor to run. CLI failures fall back to deterministic curation.
+with excerpts from the current memory scope.
+
+## Choose maintenance providers
+
+Open **Providers** on the operator dashboard. Save **Semantic Curator**
+(including tag backfill) and **Tier 2 Verifier** independently. Choose **Provider
+default** to omit the model argument, including when a service model was previously
+configured. The model lists are static, provider-specific choices. Account access
+and installed CLI support can vary. A private service model appears as **Local
+model**. Select a listed model or the default before replacing that setting.
+
+Each save replaces just that role's preference in the local Workbench PostgreSQL
+database. The worker reads it at the start of the next maintenance run, with no
+restart. A running job keeps its choices across batches. Service configuration
+supplies the initial selections and still controls enablement, allowed providers,
+timeouts, credentials and exact repository mappings. A custom executable applies
+only to its original configured provider. Other providers use
+`/usr/bin/<provider>`. Saving a disabled role prepares its next selection without
+enabling it. Tier 1 Git checks and verification of ordinary submissions are unchanged.
+
+Quota fallback is **Off** by default. Choose a different allowed provider only
+if it may receive the same bounded input. An explicit quota diagnostic on a
+failed CLI exit retries that batch once with the alternate and uses it for the
+remaining batches within the same deadline. Generic HTTP 429 responses, mixed
+diagnostics, authentication errors, timeouts and invalid advice do not qualify.
+The next run starts with the primary. Removing an allowed fallback leaves a
+valid primary in place. A revoked primary makes that advisor inactive until an
+allowed selection is available. The dashboard shows the next selection and the
+last CLI started by this API process, including whether it was a fallback.
+Attempt status resets on restart and does not imply a successful result.
+
+### Set Codex defaults from the operator host
+
+After deploying the API and its static assets, check `GET /api/dashboard`.
+Both roles default to `agy,codex`. Keep that allowlist on the personal workstation.
+Other deployments that authorize Copilot must explicitly allow it for each role.
+Confirm Codex works in each role's service environment before changing the defaults.
+The verifier uses an isolated home and cannot assume an interactive login is available.
+
+Both `semanticCurator` and `verifier` expose `allowedProviders`, `models`,
+`enabled`, `active`, `executableAvailable` and `lastAttempt`. Confirm that
+both allow Codex before setting them. Use the local operator listener. Restricted
+companion credentials cannot perform these requests. The following Bash example
+uses the workstation port and keeps the antiforgery cookie in a temporary file.
+
+```bash
+(
+  set -euo pipefail
+  base=http://127.0.0.1:5117
+  cookie=$(mktemp)
+  trap 'rm -f -- "$cookie"' EXIT
+  curl -fsS "$base/api/dashboard" | jq -e \
+    '[.semanticCurator, .verifier] | all(.allowedProviders | index("codex") != null)'
+  token=$(curl -fsS -c "$cookie" "$base/api/antiforgery" | jq -er .token)
+  for role in curator verifier; do
+    curl -fsS -b "$cookie" -X PUT "$base/api/operator/providers/$role" \
+      -H "RequestVerificationToken: $token" -H 'Content-Type: application/json' \
+      --data '{"provider":"codex","model":null,"fallbackProvider":null,"fallbackModel":null}'
+  done
+  curl -fsS "$base/api/dashboard" | jq '{semanticCurator, verifier}'
+)
+```
+
+Each PUT returns HTTP 200 on success. The two saves are independent. Omitted
+optional fields are equivalent to null. Use only a model ID listed for that
+provider, including for `fallbackModel`. The API rejects extra fields, unknown
+models and disallowed providers. It cannot change grants or CLI arguments.
+
+Run `node scripts/test-discussions-browser.mjs --providers` for the isolated
+Chromium and PostgreSQL regression scenario.
 
 ## Validate
 

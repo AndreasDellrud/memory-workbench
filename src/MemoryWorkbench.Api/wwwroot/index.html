@@ -837,6 +837,7 @@
   </style>
   <link rel="stylesheet" href="/statistics.css">
   <link rel="stylesheet" href="/discussions.css">
+  <link rel="stylesheet" href="/providers.css">
 </head>
 <body>
   <div class="app-shell">
@@ -864,8 +865,9 @@
       </div>
 
       <div class="topbar-right">
-        <span id="verifier-badge" class="health-pill" role="status" hidden></span>
-        <span id="curator-badge" class="health-pill" role="status">Checking curator…</span>
+        <button id="open-providers" type="button" class="btn btn-ghost" aria-haspopup="dialog">
+          Providers <span id="provider-fallback-indicator" hidden>· Fallback used</span>
+        </button>
         <span id="health-badge" class="health-pill" role="status">
           <span class="dot dot-active" aria-hidden="true"></span>
           <span id="health-text">Checking worker…</span>
@@ -1292,6 +1294,61 @@
     </section>
   </div>
 
+  <dialog id="provider-settings" class="op-modal" aria-labelledby="provider-settings-title">
+    <header class="modal-header">
+      <div>
+        <h2 id="provider-settings-title" class="modal-title">Maintenance providers</h2>
+        <p class="modal-subtitle">Saved settings apply when the next job starts.</p>
+      </div>
+      <div class="modal-footer-actions">
+        <button type="button" class="btn btn-ghost" id="refresh-providers">Refresh status</button>
+        <button type="button" class="btn btn-ghost" data-close="provider-settings">Close</button>
+      </div>
+    </header>
+    <div id="provider-roles" class="modal-body"></div>
+  </dialog>
+
+  <template id="provider-role-template">
+    <form class="provider-role">
+      <div class="provider-role-header">
+        <h3></h3>
+        <span class="health-pill" data-availability>Checking…</span>
+      </div>
+      <p class="provider-context" data-context hidden></p>
+      <dl class="provider-summary" aria-live="polite">
+        <dt>Next job</dt>
+        <dd data-next>Checking…</dd>
+        <dt>Quota fallback</dt>
+        <dd data-fallback>Checking…</dd>
+        <dt>Last attempt</dt>
+        <dd data-attempt>Checking…</dd>
+      </dl>
+      <fieldset class="provider-fields" disabled>
+        <legend class="sr-only">Provider selection</legend>
+        <label class="field-group">
+          <span class="field-label">Provider</span>
+          <select class="select-input" name="provider" required></select>
+        </label>
+        <label class="field-group">
+          <span class="field-label">Model</span>
+          <select class="select-input" name="model"></select>
+        </label>
+        <label class="field-group">
+          <span class="field-label">Quota fallback provider</span>
+          <select class="select-input" name="fallbackProvider"></select>
+        </label>
+        <label class="field-group">
+          <span class="field-label">Quota fallback model</span>
+          <select class="select-input" name="fallbackModel"></select>
+        </label>
+      </fieldset>
+      <div class="provider-actions">
+        <button type="submit" class="btn btn-primary" disabled>Save</button>
+        <p role="status"></p>
+      </div>
+    </form>
+  </template>
+
   <!-- MODAL A: MOVE OBSERVATION TO SCOPE -->
   <dialog id="move-modal" class="op-modal" aria-labelledby="move-modal-title" aria-describedby="move-modal-subtitle">
     <form id="move-form">
@@ -1447,6 +1504,7 @@
   <script src="/vendor/chart.umd.min.js"></script>
   <script src="/statistics.js"></script>
   <script src="/discussions.js"></script>
+  <script src="/providers.js"></script>
   <script>
     (() => {
       const $ = sel => document.querySelector(sel);
@@ -2289,27 +2347,20 @@
       });
 
       /* ---------------- SOURCES & REVIEW ---------------- */
+      const providers = createProviderControls({ request, refresh: loadSources, formatTime: formatExactTime });
+
       async function loadSources() {
         state.sourcesLoaded = true;
         sourcesCtrl?.abort();
         const ctrl = new AbortController();
         sourcesCtrl = ctrl;
         try {
-          const { sources: rows, semanticCurator: curator, verifier } = await request('/api/dashboard', { signal: ctrl.signal });
+          const { sources: rows, semanticCurator: curator, verifier } = await request('/api/dashboard', {
+            signal: ctrl.signal, cache: 'no-store'
+          });
           if (ctrl.signal.aborted) return;
           state.sources = rows;
-          const verifierBadge = $('#verifier-badge');
-          verifierBadge.hidden = !verifier;
-          if (verifier) {
-            verifierBadge.className = verifier.enabled && !verifier.active ? 'health-pill degraded' : 'health-pill';
-            verifierBadge.textContent = `Verifier: ${verifier.mappedScopeCount} mapped · Tier 2 ${verifier.active ? verifier.provider : verifier.enabled ? 'inactive' : 'off'}`;
-          }
-          const badge = $('#curator-badge');
-          badge.textContent = curator.active ? `Curator: ${curator.provider}`
-            : curator.enabled ? 'Curator inactive' : 'Curator off';
-          badge.className = curator.enabled && !curator.active ? 'health-pill degraded' : 'health-pill';
-          badge.title = [curator.reason, `Allowed providers: ${curator.allowedProviders.join(', ') || 'none'}`]
-            .filter(Boolean).join(' ');
+          providers.update(curator, verifier);
 
           const reviewed = rows.filter(r => r.status === 'Reviewed').length;
           const attention = rows.filter(r => r.status !== 'Reviewed').length;
@@ -2325,11 +2376,7 @@
         } catch (err) {
           if (ctrl.signal.aborted) return;
           state.sourcesLoaded = false;
-          $('#verifier-badge').hidden = true;
-          const badge = $('#curator-badge');
-          badge.textContent = 'Curator status unavailable';
-          badge.className = 'health-pill degraded';
-          badge.removeAttribute('title');
+          providers.update(null, null);
           const list = $('#sources-list');
           list.replaceChildren(el('div', 'alert-banner alert-error', `Could not load sources: ${err.message}`));
         }

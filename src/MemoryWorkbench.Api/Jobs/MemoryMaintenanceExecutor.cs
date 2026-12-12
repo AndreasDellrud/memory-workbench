@@ -15,7 +15,8 @@ public sealed class MemoryMaintenanceExecutor(
     WorkbenchMetrics metrics,
     ISemanticCuratorAdvisor? semanticAdvisor = null,
     TimeProvider? timeProvider = null,
-    ExamineRepositoryClaims? examineRepositoryClaims = null)
+    ExamineRepositoryClaims? examineRepositoryClaims = null,
+    ProviderSettings? providers = null)
 {
     public const int MaximumUnavailableAttemptsPerReport =
         TrustedVerificationPolicy.MaximumUnavailableAttemptsPerReport;
@@ -46,16 +47,21 @@ public sealed class MemoryMaintenanceExecutor(
             var command = new MemoryMaintenanceCommand(
                 runId, scope.Key, role, maxItems, startedAtUtc, targetReportMemoryId, verifyScope);
             var advice = SemanticCuratorAdvice.Empty;
-            if (role is MaintenanceRole.Curator or MaintenanceRole.TagBackfill
-                && semanticAdvisor is not null
-                && semanticAdvisor is not NoOpSemanticCuratorAdvisor)
+            if (role is MaintenanceRole.Curator or MaintenanceRole.TagBackfill)
             {
-                advice = await GetSemanticAdviceAsync(command, semanticAdvisor, cancellationToken);
+                var route = semanticAdvisor is not null
+                    ? new ProviderRoute<ISemanticCuratorAdvisor>(_ => semanticAdvisor, null)
+                    : providers is null ? null : await providers.CuratorAsync(cancellationToken);
+                if (route is not null && route.Current is not NoOpSemanticCuratorAdvisor)
+                    advice = await GetSemanticAdviceAsync(command, route, cancellationToken);
             }
             else if (role == MaintenanceRole.Verifier && verifyScope)
             {
-                if (examineRepositoryClaims is not null)
-                    (command, examinations) = await ExamineScopeAsync(command, examineRepositoryClaims, cancellationToken);
+                var examine = examineRepositoryClaims;
+                if (examine is null && providers is not null)
+                    examine = (await providers.VerifierAsync(cancellationToken)).ExamineAsync;
+                if (examine is not null)
+                    (command, examinations) = await ExamineScopeAsync(command, examine, cancellationToken);
             }
             else if (role == MaintenanceRole.Verifier)
             {
@@ -170,7 +176,7 @@ public sealed class MemoryMaintenanceExecutor(
 
     private async Task<SemanticCuratorAdvice> GetSemanticAdviceAsync(
         MemoryMaintenanceCommand command,
-        ISemanticCuratorAdvisor advisor,
+        ProviderRoute<ISemanticCuratorAdvisor> advisor,
         CancellationToken cancellationToken)
     {
         if (command.MaxItems is < 1 or > 1000)
@@ -231,8 +237,8 @@ public sealed class MemoryMaintenanceExecutor(
             {
                 var vocabulary = SemanticCuratorProtocol.SelectScopeVocabulary(
                     tagCounts.Select(item => new SemanticCuratorTagFrequency(item.Key, item.Value))).ToArray();
-                advice = await advisor.AdviseAsync(
-                    command.Project, command.Role, batch, activeRecords, vocabulary, adviceCancellation.Token);
+                advice = await advisor.RunAsync(cli => cli.AdviseAsync(
+                    command.Project, command.Role, batch, activeRecords, vocabulary, adviceCancellation.Token), adviceCancellation.Token);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

@@ -54,19 +54,7 @@ if (companionAccess.Restricted)
 builder.Services.AddSingleton<FixtureCandidateExtractor>();
 builder.Services.AddSingleton<MemoryMaintenancePlanner>();
 builder.Services.AddSingleton<IVerificationEvidenceReader, AuthorizedSyntheticVerificationEvidenceReader>();
-builder.Services.AddSingleton<RepositoryVerifier>();
-builder.Services.AddSingleton<ExamineRepositoryClaims>(services =>
-    services.GetRequiredService<RepositoryVerifier>().ExamineAsync);
-builder.Services.AddSingleton(services =>
-{
-    var advisor = CliSemanticCuratorAdvisor.FromConfiguration(
-        builder.Configuration,
-        out var status,
-        services.GetService<ILogger<CliSemanticCuratorAdvisor>>());
-    return new SemanticCuratorSelection(advisor, status);
-});
-builder.Services.AddSingleton(services => services.GetRequiredService<SemanticCuratorSelection>().Advisor);
-builder.Services.AddSingleton(services => services.GetRequiredService<SemanticCuratorSelection>().Status);
+builder.Services.AddSingleton<ProviderSettings>();
 builder.Services.AddScoped<MemoryMaintenanceExecutor>();
 builder.Services.AddScoped<DurableJobProcessor>();
 builder.Services.AddScoped<IAcceptedWorkWorkflowGateway, PostgresAcceptedWorkGateway>();
@@ -114,13 +102,33 @@ else
 }
 
 app.MapGet("/api/dashboard", async (
-    WorkbenchRepository repository, SemanticCuratorStatus curator, RepositoryVerifier verifier, CancellationToken cancellationToken) =>
+    WorkbenchRepository repository, ProviderSettings settings, CancellationToken cancellationToken) =>
     Results.Ok(new
     {
         sources = (await repository.GetIngestionsAsync(cancellationToken)).Select(DescribeIngestion),
-        semanticCurator = curator,
-        verifier = verifier.Status
+        semanticCurator = await settings.DescribeAsync("curator", cancellationToken),
+        verifier = await settings.DescribeAsync("verifier", cancellationToken)
     }));
+
+app.MapPut("/api/operator/providers/{role}", async (
+    string role, HttpContext context, ProviderSettings settings, CancellationToken cancellationToken) =>
+{
+    if (role is not ("curator" or "verifier"))
+        return Results.NotFound();
+    if (!context.Request.HasJsonContentType())
+        return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);
+    try
+    {
+        var request = await context.Request.ReadFromJsonAsync<ProviderRequest>(cancellationToken);
+        if (request is not null && await settings.SaveAsync(role, request, cancellationToken))
+            return Results.Ok(new { saved = true });
+    }
+    catch (JsonException)
+    {
+        // Never echo raw input or deserialization details.
+    }
+    return Results.BadRequest(new { error = "Choose allowed providers and models for this role." });
+}).AddEndpointFilter(MemoryScopeManagementEndpoints.ValidateLocalOperatorAsync);
 
 app.MapPost("/internal/recovery/accepted-work", async (
     AcceptedWorkRecoveryCommand command, HttpContext context, AcceptedWorkRecovery recovery, CancellationToken cancellationToken) =>

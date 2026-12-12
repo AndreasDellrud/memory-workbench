@@ -40,8 +40,6 @@ public sealed record SemanticCuratorOptions
 public sealed record SemanticCuratorStatus(
     bool Enabled, bool Active, string? Provider, IReadOnlyList<string> AllowedProviders, string? Reason);
 
-internal sealed record SemanticCuratorSelection(ISemanticCuratorAdvisor Advisor, SemanticCuratorStatus Status);
-
 /// <summary>
 /// Opt-in CLI-backed semantic curator advisor.
 /// Always runs read-only, bounded by prompt size and timeout, and fails open to empty advice
@@ -53,6 +51,8 @@ public sealed class CliSemanticCuratorAdvisor(
 {
     private const int MaximumOutputCharacters = 262_144;
     private readonly SemanticCuratorStatus selection = options.GetStatus();
+    internal Action? OnAttempt { get; init; }
+    internal Action? OnQuota { get; init; }
 
     public static ISemanticCuratorAdvisor FromConfiguration(
         IConfiguration configuration,
@@ -64,13 +64,7 @@ public sealed class CliSemanticCuratorAdvisor(
         out SemanticCuratorStatus status,
         ILogger<CliSemanticCuratorAdvisor>? logger = null)
     {
-        var section = configuration.GetSection("SemanticCurator");
-        var options = new SemanticCuratorOptions
-        {
-            Enabled = section.GetValue<bool>("Enabled"),
-            Provider = section["Provider"] ?? "agy",
-            AllowedProviders = section["AllowedProviders"] ?? SemanticCuratorOptions.DefaultAllowedProviders
-        };
+        var options = ReadOptions(configuration);
         status = options.GetStatus();
         if (!status.Active)
         {
@@ -79,14 +73,26 @@ public sealed class CliSemanticCuratorAdvisor(
             return NoOpSemanticCuratorAdvisor.Instance;
         }
 
-        return new CliSemanticCuratorAdvisor(options with
+        return new CliSemanticCuratorAdvisor(options, logger);
+    }
+
+    internal static SemanticCuratorOptions ReadOptions(IConfiguration configuration)
+    {
+        var section = configuration.GetSection("SemanticCurator");
+        var options = new SemanticCuratorOptions
+        {
+            Enabled = section.GetValue<bool>("Enabled"),
+            Provider = section["Provider"] ?? "agy",
+            AllowedProviders = string.Join(',', ProviderPolicy.ReadAllowed(section, SemanticCuratorOptions.DefaultAllowedProviders))
+        };
+        return options with
         {
             Executable = section["Executable"]?.Trim(),
             Model = section["Model"]?.Trim(),
             Effort = string.IsNullOrWhiteSpace(section["Effort"]) ? "low" : section["Effort"]!.Trim(),
-            TimeoutSeconds = section.GetValue<int?>("TimeoutSeconds") ?? 30,
-            MaxActiveContext = section.GetValue<int?>("MaxActiveContext") ?? SemanticCuratorProtocol.MaximumActiveContext
-        }, logger);
+            TimeoutSeconds = int.TryParse(section["TimeoutSeconds"], out var seconds) ? seconds : 30,
+            MaxActiveContext = int.TryParse(section["MaxActiveContext"], out var maximum) ? maximum : SemanticCuratorProtocol.MaximumActiveContext
+        };
     }
 
     public async Task<IReadOnlyList<SemanticCuratorAssessment>> AdviseAsync(
@@ -338,7 +344,7 @@ public sealed class CliSemanticCuratorAdvisor(
         return await RunProcessAsync(startInfo, stdinPayload, timeoutSeconds, cancellationToken);
     }
 
-    private static async Task<string> RunProcessAsync(
+    private async Task<string> RunProcessAsync(
         ProcessStartInfo startInfo, string? stdinPayload, int timeoutSeconds, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -349,18 +355,26 @@ public sealed class CliSemanticCuratorAdvisor(
 
         try
         {
+            OnAttempt?.Invoke();
             var stdoutTask = ReadBoundedAsync(process.StandardOutput, MaximumOutputCharacters, timeoutCts.Token);
-            await Task.WhenAll(
-                stdoutTask,
-                process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeoutCts.Token),
-                WritePromptAsync(process.StandardInput, stdinPayload, timeoutCts.Token),
-                process.WaitForExitAsync(timeoutCts.Token));
+            var quotaFailure = VerificationProcess.ReadQuotaFailureAsync(process.StandardError.BaseStream,
+                OnQuota is null ? null : selection.Provider, timeoutCts.Token);
+            var sent = VerificationProcess.TryWritePromptAsync(process.StandardInput, stdinPayload, timeoutCts.Token);
+            await Task.WhenAll(stdoutTask, quotaFailure, sent, process.WaitForExitAsync(timeoutCts.Token));
+            timeoutCts.Token.ThrowIfCancellationRequested();
 
+            var output = await stdoutTask;
             if (process.ExitCode != 0)
+            {
+                if (output is not null && await quotaFailure)
+                    OnQuota?.Invoke();
                 throw new InvalidOperationException(
                     $"Semantic curator exited with code {process.ExitCode}.");
+            }
 
-            return await stdoutTask;
+            if (!await sent)
+                throw new IOException("Could not send the semantic curator prompt.");
+            return output ?? string.Empty;
         }
         catch
         {
@@ -369,17 +383,7 @@ public sealed class CliSemanticCuratorAdvisor(
         }
     }
 
-    private static async Task WritePromptAsync(StreamWriter input, string? prompt, CancellationToken cancellationToken)
-    {
-        if (prompt is not null)
-        {
-            await input.WriteAsync(prompt.AsMemory(), cancellationToken);
-            await input.FlushAsync(cancellationToken);
-        }
-        input.Close();
-    }
-
-    private static async Task<string> ReadBoundedAsync(
+    private static async Task<string?> ReadBoundedAsync(
         StreamReader reader,
         int maxCharacters,
         CancellationToken cancellationToken)
@@ -400,7 +404,7 @@ public sealed class CliSemanticCuratorAdvisor(
                 sb.Append(buffer, 0, Math.Min(read, remaining));
         }
 
-        return exceededLimit ? string.Empty : sb.ToString();
+        return exceededLimit ? null : sb.ToString();
     }
 
     private static void TryKill(Process process)

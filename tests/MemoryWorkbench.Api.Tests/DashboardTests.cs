@@ -37,18 +37,32 @@ public sealed partial class CompanionAccessTests
             using var json = JsonDocument.Parse(body);
             Assert.Equal(JsonValueKind.Array, json.RootElement.GetProperty("sources").ValueKind);
             var verifier = json.RootElement.GetProperty("verifier");
-            Assert.Equal(4, verifier.EnumerateObject().Count());
             Assert.Equal(active, verifier.GetProperty("active").GetBoolean());
             Assert.Equal(enabled, verifier.GetProperty("enabled").GetBoolean());
             Assert.Equal(expectedProvider, verifier.GetProperty("provider").GetString());
             Assert.Equal(1, verifier.GetProperty("mappedScopeCount").GetInt32());
             var status = json.RootElement.GetProperty("semanticCurator");
-            Assert.Equal(5, status.EnumerateObject().Count());
             Assert.Equal(enabled, status.GetProperty("enabled").GetBoolean());
             Assert.Equal(active, status.GetProperty("active").GetBoolean());
             Assert.Equal(expectedProvider, status.GetProperty("provider").GetString());
-            Assert.Equal(allowlist.Split(',').Where(value => value != "private-provider-value"),
-                status.GetProperty("allowedProviders").EnumerateArray().Select(value => value.GetString()));
+            var allowedProviders = allowlist.Split(',').Where(value => value != "private-provider-value").ToArray();
+            foreach (var role in new[] { status, verifier })
+            {
+                Assert.Equal(allowedProviders,
+                    role.GetProperty("allowedProviders").EnumerateArray().Select(value => value.GetString()));
+                var models = role.GetProperty("models");
+                Assert.Equal(allowedProviders.Order(), models.EnumerateObject().Select(entry => entry.Name).Order());
+                foreach (var allowedProvider in allowedProviders)
+                    Assert.Equal(JsonValueKind.Array, models.GetProperty(allowedProvider).ValueKind);
+                if (allowedProviders.Contains("codex"))
+                    Assert.Contains(models.GetProperty("codex").EnumerateArray(),
+                        model => model.GetString() == "gpt-6.2-sol");
+
+                Assert.Equal(JsonValueKind.Null, role.GetProperty("model").ValueKind);
+                Assert.Equal(JsonValueKind.Null, role.GetProperty("fallbackProvider").ValueKind);
+                Assert.Equal(JsonValueKind.Null, role.GetProperty("fallbackModel").ValueKind);
+                Assert.Equal(JsonValueKind.Null, role.GetProperty("lastAttempt").ValueKind);
+            }
             if (reason is null)
                 Assert.Null(status.GetProperty("reason").GetString());
             else

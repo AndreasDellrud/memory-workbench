@@ -155,7 +155,7 @@ public sealed class CliSemanticCuratorAdvisorTests
             ["SemanticCurator:Executable"] = executable,
             ["SemanticCurator:Model"] = "stub-model",
             ["SemanticCurator:TimeoutSeconds"] = "5"
-        }).Build();
+        }.Where(entry => entry.Value is not null)).Build();
     }
 
     private static (AgentMemoryRecord Pending, AgentMemoryRecord Active) Records()

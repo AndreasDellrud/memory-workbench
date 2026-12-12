@@ -9,6 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const providerScenario = process.argv.includes('--providers');
 const directory = mkdtempSync(join(tmpdir(), 'mwb-discussions-ui-'));
 const fixture = JSON.parse(readFileSync(join(root, 'fixtures/discussions/discussions-v1.json'), 'utf8'));
 const fixtureThread = fixture.revisionRequest.threadId;
@@ -72,6 +73,10 @@ async function startApi(restricted) {
     ...env,
     ConnectionStrings__workbench: `Host=127.0.0.1;Port=${dbPort};Database=workbench;Username=postgres;Password=${password}`
   };
+  if (providerScenario) Object.assign(config, {
+    SemanticCurator__Provider: 'agy',
+    Verifier__Provider: 'codex'
+  });
   if (restricted) Object.assign(config, {
     CompanionAccess__Mode: 'Restricted',
     CompanionAccess__Grants__0__Caller: fixture.revisionRequest.submittedBy,
@@ -162,16 +167,7 @@ async function browserOperator(operation, body) {
   })()`);
 }
 
-let passed = false;
-let containerStarted = false;
-try {
-  execFileSync('chromium', ['--version']);
-  execFileSync('dotnet', ['publish', join(root, 'src/MemoryWorkbench.Api'), '-o', join(directory, 'api')], { cwd: root, stdio: 'inherit' });
-  docker('run', '--detach', '--rm', '--pull=never', '--name', container, '-p', '127.0.0.1::5432',
-    '-e', 'POSTGRES_DB=workbench', '-e', 'POSTGRES_PASSWORD=' + password, 'postgres:18.3');
-  containerStarted = true;
-  dbPort = docker('port', container, '5432/tcp').split(':').at(-1);
-  await until(() => docker('exec', container, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'workbench'), 'Postgres');
+async function testDiscussions() {
   await startApi(true);
   assert.deepEqual(await restricted('revisions', fixture.revisionRequest), { status: 200, data: fixture.revisionResponse });
   assert.equal((await restricted('recall', fixture.recallRequest)).data.items[0].revision, 1);
@@ -276,8 +272,151 @@ try {
   assert.equal((await restricted('revisions', {
     ...fixture.revisionRequest, expectedRevision: 3, submissionId: 'late-submission'
   })).status, 409);
-  passed = true;
   console.log('Chromium operator lifecycle and restricted access/replay passed against isolated PostgreSQL.');
+}
+
+async function testProviders() {
+  const curator = '#provider-curator';
+  const verifier = '#provider-verifier';
+  const curatorChoice = { provider: 'codex', model: 'gpt-6.2-sol', fallbackProvider: 'agy', fallbackModel: null };
+  const verifierChoice = { provider: 'agy', model: null, fallbackProvider: 'codex', fallbackModel: 'gpt-6.3-astra' };
+
+  async function dashboard() {
+    const response = await fetch(base + '/api/dashboard');
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+
+  async function select(form, name, value) {
+    await evaluate(`(() => {
+      const control = document.querySelector('${form} select[name=${name}]');
+      if (control.matches(':disabled') || ![...control.options].some(option => option.value === ${JSON.stringify(value)} && !option.disabled))
+        throw new Error('Choice unavailable: ${form} ${name}');
+      control.value = ${JSON.stringify(value)};
+      control.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+  }
+
+  function expectSelection(actual, expected) {
+    const projection = Object.fromEntries(Object.keys(expected).map(key => [key, actual[key]]));
+    assert.deepEqual(projection, expected);
+  }
+
+  await startApi(true);
+  const authorization = { Authorization: 'Bearer ' + secret };
+  assert.equal((await fetch(base + '/api/dashboard', { headers: authorization })).status, 403);
+  for (const role of ['curator', 'verifier']) {
+    assert.equal((await fetch(base + '/api/operator/providers/' + role, {
+      method: 'PUT', headers: { ...authorization, 'Content-Type': 'application/json' }, body: JSON.stringify(curatorChoice)
+    })).status, 403);
+  }
+  await stop(api);
+  await startApi(false);
+  await startBrowser();
+  await click('#open-providers');
+  await contains(`${curator} [data-next]`, 'agy · Provider default');
+  await contains(`${verifier} [data-next]`, 'codex · Provider default');
+  await contains(`${verifier} [data-context]`, '0 mapped project scopes');
+  for (const form of [curator, verifier]) {
+    await contains(`${form} [data-fallback]`, 'Off');
+    await contains(`${form} [data-attempt]`, 'No attempts recorded');
+    assert.equal(await evaluate(`document.querySelector('${form} select[name=fallbackModel]').disabled`), true);
+    assert.equal(await evaluate(`document.querySelector('${form} button').disabled`), true);
+    assert.deepEqual(await evaluate(`Array.from(document.querySelector('${form} select[name=provider]').options, option => option.value)`), ['', 'agy', 'codex']);
+  }
+
+  await select(curator, 'provider', 'codex');
+  await select(curator, 'model', curatorChoice.model);
+  await select(curator, 'fallbackProvider', curatorChoice.fallbackProvider);
+  await select(verifier, 'provider', verifierChoice.provider);
+  await select(verifier, 'fallbackProvider', verifierChoice.fallbackProvider);
+  await select(verifier, 'fallbackModel', verifierChoice.fallbackModel);
+  const before = await dashboard();
+  for (const role of [before.semanticCurator, before.verifier]) {
+    assert.deepEqual(role.allowedProviders, ['agy', 'codex']);
+    assert.equal(Object.hasOwn(role.models, 'copilot'), false);
+  }
+  expectSelection(before.semanticCurator, { provider: 'agy', model: null, fallbackProvider: null, fallbackModel: null });
+  expectSelection(before.verifier, { provider: 'codex', model: null, fallbackProvider: null, fallbackModel: null });
+
+  await click(`${curator} button`);
+  await contains(`${curator} [role=status]`, 'Effective on the next job');
+  await contains(`${curator} [data-next]`, 'codex · gpt-6.2-sol');
+  await contains(`${curator} [data-fallback]`, 'agy · Provider default');
+  await contains(`${verifier} [data-next]`, 'codex · Provider default');
+  assert.equal(await evaluate(`document.querySelector('${verifier} select[name=fallbackModel]').value`), verifierChoice.fallbackModel);
+  await click(`${verifier} button`);
+  await contains(`${verifier} [role=status]`, 'Effective on the next job');
+  await contains(`${verifier} [data-next]`, 'agy · Provider default');
+  await contains(`${verifier} [data-fallback]`, 'codex · gpt-6.3-astra');
+
+  const missingToken = await fetch(base + '/api/operator/providers/curator', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(verifierChoice)
+  });
+  assert.equal(missingToken.status, 400);
+  const invalidModel = await evaluate(`(async () => {
+    const { token } = await (await fetch('/api/antiforgery')).json();
+    return (await fetch('/api/operator/providers/verifier', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
+      body: JSON.stringify(${JSON.stringify({ ...verifierChoice, model: curatorChoice.model })})
+    })).status;
+  })()`);
+  assert.equal(invalidModel, 400);
+
+  await stop(api);
+  await startApi(false);
+  const restarted = await dashboard();
+  expectSelection(restarted.semanticCurator, curatorChoice);
+  expectSelection(restarted.verifier, verifierChoice);
+  await cdp('Page.navigate', { url: base });
+  await until(() => evaluate("document.readyState === 'complete' && !document.querySelector('#provider-settings')?.open"), 'restarted Workbench page');
+  await click('#open-providers');
+  await contains(`${curator} [data-next]`, 'codex · gpt-6.2-sol');
+  await contains(`${verifier} [data-fallback]`, 'codex · gpt-6.3-astra');
+
+  // Supply an attempt to the browser only. The operator and persistence checks above use the real API.
+  await evaluate(`window.nativeFetch = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await window.nativeFetch(url, options);
+      if (url !== '/api/dashboard') return response;
+      const data = await response.json();
+      data.semanticCurator.lastAttempt = { provider: 'agy', model: null, fallbackUsed: true, attemptedAtUtc: '2026-12-12T10:00:00Z' };
+      data.verifier = { ...data.verifier, modelHidden: true };
+      return Response.json(data);
+    };`);
+  await click('#refresh-providers');
+  await contains(`${curator} [data-attempt]`, 'agy · Provider default · Quota fallback used');
+  await contains(`${curator} [data-next]`, 'codex · gpt-6.2-sol');
+  await contains(`${verifier} [data-next]`, 'agy · Local model');
+  assert.equal(await evaluate(`document.querySelector('${verifier} select[name=model]').selectedOptions[0].disabled`), true);
+  await click('#provider-settings [data-close]');
+  assert.equal(await evaluate("document.querySelector('#provider-fallback-indicator').hidden"), false);
+
+  await evaluate('window.fetch = window.nativeFetch;');
+  await click('#open-providers');
+  await contains(`${curator} [data-attempt]`, 'No attempts recorded');
+  await select(curator, 'fallbackProvider', '');
+  assert.equal(await evaluate(`document.querySelector('${curator} select[name=fallbackModel]').disabled`), true);
+  await click(`${curator} button`);
+  await contains(`${curator} [data-fallback]`, 'Off');
+  const final = await dashboard();
+  expectSelection(final.semanticCurator, { ...curatorChoice, fallbackProvider: null });
+  expectSelection(final.verifier, verifierChoice);
+  console.log('Chromium provider controls, restart persistence and restricted access passed against isolated PostgreSQL.');
+}
+
+let passed = false;
+let containerStarted = false;
+try {
+  execFileSync('chromium', ['--version']);
+  execFileSync('dotnet', ['publish', join(root, 'src/MemoryWorkbench.Api'), '-o', join(directory, 'api')], { cwd: root, stdio: 'inherit' });
+  docker('run', '--detach', '--rm', '--pull=never', '--name', container, '-p', '127.0.0.1::5432',
+    '-e', 'POSTGRES_DB=workbench', '-e', 'POSTGRES_PASSWORD=' + password, 'postgres:18.3');
+  containerStarted = true;
+  dbPort = docker('port', container, '5432/tcp').split(':').at(-1);
+  await until(() => docker('exec', container, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'workbench'), 'Postgres');
+  await (providerScenario ? testProviders() : testDiscussions());
+  passed = true;
 } finally {
   try {
     if (socket?.readyState === WebSocket.OPEN) socket.close();

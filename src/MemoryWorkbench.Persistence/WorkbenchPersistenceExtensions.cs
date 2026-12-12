@@ -21,6 +21,7 @@ public static class WorkbenchPersistenceExtensions
             options.Schema.For<AcceptedMaintenanceRequest>();
             options.Schema.For<AcceptedWorkGeneration>();
             options.Schema.For<DurableJob>();
+            options.Schema.For<ProviderPreference>();
             options.Schema.For<RetrievalStatistics>();
             options.Schema.For<DiscussionRevision>();
             options.Schema.For<DiscussionThreadHead>();
