@@ -104,17 +104,23 @@ else
 
 app.MapGet("/api/dashboard", async (
     HttpContext context, WorkbenchRepository repository, ProviderSettings settings, CancellationToken cancellationToken) =>
-    Results.Ok(new
+{
+    var sources = await repository.GetIngestionsAsync(cancellationToken);
+    var pickerOpen = context.Request.Headers["X-Provider-Picker"] == "open";
+    var (semanticCurator, tagGeneration) = await settings.DescribeCuratorsAsync(cancellationToken, pickerOpen);
+    return Results.Ok(new
     {
-        sources = (await repository.GetIngestionsAsync(cancellationToken)).Select(DescribeIngestion),
-        semanticCurator = await settings.DescribeAsync("curator", cancellationToken, context.Request.Headers["X-Provider-Picker"] == "open"),
-        verifier = await settings.DescribeAsync("verifier", cancellationToken, context.Request.Headers["X-Provider-Picker"] == "open")
-    }));
+        sources = sources.Select(DescribeIngestion),
+        semanticCurator,
+        tagGeneration,
+        verifier = await settings.DescribeAsync("verifier", cancellationToken, pickerOpen)
+    });
+});
 
 app.MapPut("/api/operator/providers/{role}", async (
     string role, HttpContext context, ProviderSettings settings, CancellationToken cancellationToken) =>
 {
-    if (role is not ("curator" or "verifier"))
+    if (role is not ("curator" or "tags" or "verifier"))
         return Results.NotFound();
     if (!context.Request.HasJsonContentType())
         return Results.StatusCode(StatusCodes.Status415UnsupportedMediaType);

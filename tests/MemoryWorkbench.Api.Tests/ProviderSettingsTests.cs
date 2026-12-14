@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Marten;
+using MemoryWorkbench.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,6 +17,7 @@ public sealed partial class CompanionAccessTests
 
     [Theory]
     [InlineData("curator")]
+    [InlineData("tags")]
     [InlineData("verifier")]
     public async Task Provider_settings_require_both_antiforgery_cookie_and_header(string role)
     {
@@ -49,6 +52,7 @@ public sealed partial class CompanionAccessTests
 
     [Theory]
     [InlineData("curator")]
+    [InlineData("tags")]
     [InlineData("verifier")]
     public async Task Restricted_companions_cannot_change_provider_settings(string role)
     {
@@ -108,6 +112,33 @@ public sealed partial class CompanionAccessTests
     }
 
     [PostgreSqlFact]
+    public async Task Provider_settings_preserve_legacy_tag_model_and_fallback_when_assessment_changes_first()
+    {
+        await WithVerificationDatabaseAsync(async connectionString =>
+        {
+            await using var standalone = new StandaloneApp();
+            await using var app = WithProviderSettings(standalone, connectionString);
+            using var client = app.CreateClient();
+            client.DefaultRequestHeaders.Add("X-Provider-Picker", "open");
+            await using (var seed = app.Services.GetRequiredService<IDocumentStore>().LightweightSession())
+            {
+                seed.Insert(new ProviderPreference("curator", "agy", null, "codex", "gpt-6.2-sol"));
+                await seed.SaveChangesAsync();
+            }
+            var before = await client.GetFromJsonAsync<JsonElement>("/api/dashboard");
+            foreach (var key in new[] { "semanticCurator", "tagGeneration" })
+                AssertProviderSelection(before.GetProperty(key), "agy", null, "codex", "gpt-6.2-sol");
+
+            using var saved = await PutProviderSettingsAsync(client, "curator", await GetOperatorTokenAsync(client),
+                JsonContent.Create(new { provider = "codex", model = "gpt-6-luna" }));
+            saved.EnsureSuccessStatusCode();
+            var after = await client.GetFromJsonAsync<JsonElement>("/api/dashboard");
+            AssertProviderSelection(after.GetProperty("semanticCurator"), "codex", "gpt-6-luna");
+            AssertProviderSelection(after.GetProperty("tagGeneration"), "agy", null, "codex", "gpt-6.2-sol");
+        });
+    }
+
+    [PostgreSqlFact]
     public async Task Provider_settings_save_independently_and_survive_restart()
     {
         await WithVerificationDatabaseAsync(async connectionString =>
@@ -116,6 +147,7 @@ public sealed partial class CompanionAccessTests
             await using (var app = WithProviderSettings(standalone, connectionString))
             {
                 using var client = app.CreateClient();
+                client.DefaultRequestHeaders.Add("X-Provider-Picker", "open");
                 var token = await GetOperatorTokenAsync(client);
                 using var initial = await PutProviderSettingsAsync(client, "verifier", token,
                     JsonContent.Create(new { provider = "codex" }));
@@ -147,6 +179,7 @@ public sealed partial class CompanionAccessTests
                 .UseSetting("Verifier:Executable", Environment.ProcessPath)))
             {
                 using var restricted = tightened.CreateClient();
+                restricted.DefaultRequestHeaders.Add("X-Provider-Picker", "open");
                 var status = await restricted.GetFromJsonAsync<JsonElement>("/api/dashboard");
                 var curator = status.GetProperty("semanticCurator");
                 AssertProviderSelection(curator, "codex", "gpt-6.2-sol", "agy");
@@ -161,6 +194,7 @@ public sealed partial class CompanionAccessTests
 
             await using var restarted = WithProviderSettings(standalone, connectionString);
             using var fresh = restarted.CreateClient();
+            fresh.DefaultRequestHeaders.Add("X-Provider-Picker", "open");
             var reloaded = await fresh.GetFromJsonAsync<JsonElement>("/api/dashboard");
             AssertProviderSelection(reloaded.GetProperty("semanticCurator"), "codex", "gpt-6.2-sol", "agy");
             AssertProviderSelection(reloaded.GetProperty("verifier"), "copilot",
@@ -198,7 +232,9 @@ public sealed partial class CompanionAccessTests
                 services.AddSingleton(sp => new MemoryWorkbench.Api.Jobs.ProviderSettings(sp.GetRequiredService<Marten.IDocumentStore>(),
                     sp.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>(),
                     sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MemoryWorkbench.Api.Jobs.CliSemanticCuratorAdvisor>>())
-                    { Discover = (_, _) => Task.FromResult(MemoryWorkbench.Api.Jobs.ModelCatalog.Unsupported) });
+                    { Discover = (provider, _, _) => Task.FromResult(provider == "codex"
+                        ? new MemoryWorkbench.Api.Jobs.ModelCatalog(["gpt-6.2-sol", "gpt-6-luna"], "Fixture")
+                        : MemoryWorkbench.Api.Jobs.ModelCatalog.Unsupported) });
             }));
 
     private static async Task<HttpResponseMessage> PutProviderSettingsAsync(

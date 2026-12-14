@@ -8,9 +8,9 @@ internal static class CodexAdvisorProcess
     private const UnixFileMode OwnerReadWrite = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     internal const string SubscriptionDefault = "gpt-6.2-sol";
 
-    internal static string? EffectiveModel(string? provider, string? model, string? authFile) =>
+    internal static string? EffectiveModel(string? provider, string? model, string? authFile, bool tagging = false) =>
         provider == "codex" && !string.IsNullOrEmpty(authFile) && string.IsNullOrWhiteSpace(model)
-            ? SubscriptionDefault : model;
+            ? tagging ? "gpt-6-luna" : SubscriptionDefault : model;
 
     internal static bool SubscriptionAvailable(string executable, string? authFile)
     {
@@ -31,7 +31,7 @@ internal static class CodexAdvisorProcess
         }
     }
 
-    internal static void Configure(ProcessStartInfo info, string? model, string? authFile)
+    internal static void Configure(ProcessStartInfo info, string? model, string? authFile, bool discovery = false)
     {
         void Add(params string[] args)
         {
@@ -47,19 +47,6 @@ internal static class CodexAdvisorProcess
             if (!SubscriptionAvailable(info.FileName, authFile))
                 throw new InvalidOperationException("Unavailable Codex subscription configuration.");
 
-            // Bundled and remote model metadata can enable code mode and subagents even when
-            // the corresponding CLI features are disabled. Supply only a text model.
-            model = string.IsNullOrWhiteSpace(model) ? SubscriptionDefault : model;
-            var catalog = Path.Combine(info.WorkingDirectory, "models.json");
-            File.WriteAllText(catalog, $$"""
-                {"models":[{
-                  "slug":{{JsonSerializer.Serialize(model)}},"display_name":"Advisor","shell_type":"disabled",
-                  "supported_reasoning_levels":[],"visibility":"list","supported_in_api":true,
-                  "support_verbosity":false,"priority":1,"base_instructions":"Respond with JSON only. No tools.",
-                  "truncation_policy":{"mode":"tokens","limit":10000},"experimental_supported_tools":[]
-                }]}
-                """);
-
             home = "/work";
             info.FileName = "/usr/bin/bwrap";
             Add("--die-with-parent", "--unshare-pid", "--new-session",
@@ -68,9 +55,27 @@ internal static class CodexAdvisorProcess
                 "--dev", "/dev", "--proc", "/proc");
             foreach (var path in new[] { "/etc/ssl/certs/ca-certificates.crt", "/etc/resolv.conf", "/etc/hosts" })
                 Add("--ro-bind", path, path);
-            Add("--tmpfs", home, "--tmpfs", "/codex", "--ro-bind", authFile, "/codex/auth.json",
-                "--ro-bind", catalog, "/codex/models.json", "--chdir", home, "--", "/usr/bin/codex",
-                "-c", "model_catalog_json=\"/codex/models.json\"");
+            Add("--tmpfs", home, "--tmpfs", "/codex", "--ro-bind", authFile, "/codex/auth.json");
+            if (!discovery)
+            {
+                // Bundled and remote model metadata can enable code mode and subagents even when
+                // the corresponding CLI features are disabled. Supply only a text model.
+                model = string.IsNullOrWhiteSpace(model) ? SubscriptionDefault : model;
+                var catalog = Path.Combine(info.WorkingDirectory, "models.json");
+                File.WriteAllText(catalog, $$"""
+                    {"models":[{
+                      "slug":{{JsonSerializer.Serialize(model)}},"display_name":"Advisor","shell_type":"disabled",
+                      "supported_reasoning_levels":[],"visibility":"list","supported_in_api":true,
+                      "support_verbosity":false,"priority":1,"base_instructions":"Respond with JSON only. No tools.",
+                      "truncation_policy":{"mode":"tokens","limit":10000},"experimental_supported_tools":[]
+                    }]}
+                    """);
+
+                Add("--ro-bind", catalog, "/codex/models.json");
+            }
+            Add("--chdir", home, "--", "/usr/bin/codex");
+            if (!discovery)
+                Add("-c", "model_catalog_json=\"/codex/models.json\"");
             // A disposable client must never rotate or revoke the shared login.
             info.Environment["CODEX_REFRESH_TOKEN_URL_OVERRIDE"] = "disabled:";
             info.Environment["CODEX_REVOKE_TOKEN_URL_OVERRIDE"] = "disabled:";
@@ -79,6 +84,13 @@ internal static class CodexAdvisorProcess
         foreach (var name in new[] { "HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR" })
             info.Environment[name] = home;
         info.Environment["CODEX_HOME"] = string.IsNullOrEmpty(authFile) ? home : "/codex";
+
+        if (discovery)
+        {
+            Add("app-server", "--strict-config", "-c", "approval_policy=never",
+                "-c", "sandbox_mode=read-only", "-c", "shell_environment_policy.inherit=none");
+            return;
+        }
 
         Add("exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check",
             "--sandbox", "read-only", "--color", "never", "-c", "approval_policy=never",

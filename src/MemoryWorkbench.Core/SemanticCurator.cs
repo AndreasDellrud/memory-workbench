@@ -134,18 +134,25 @@ public static class SemanticCuratorProtocol
         IReadOnlyList<AgentMemoryRecord> pendingRecords,
         IReadOnlyList<AgentMemoryRecord> activeRecords,
         IReadOnlyList<SemanticCuratorTagFrequency>? scopeTags = null,
-        MaintenanceRole role = MaintenanceRole.Curator)
+        MaintenanceRole role = MaintenanceRole.Curator, bool? tagsOnly = null)
     {
         var sb = new StringBuilder();
         sb.AppendLine("You are the Memory Workbench Semantic Curator advisor.");
         sb.AppendLine("""Return JSON only with arrays "assessments" and "tagProposals". Each tag proposal has "memoryId", "tags", and "rationale".""");
-        sb.AppendLine("For candidates marked tagEligible=True, aim for 2-3 high-signal lowercase slugs. Use fewer when appropriate, never exceed five, and omit proposals when unsure.");
-        sb.AppendLine("Strongly prefer relevant, established high-frequency scope tags over inventing synonyms.");
-        sb.AppendLine("Tags are 1 to 32 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit.");
-        var vocabulary = SelectScopeVocabulary(scopeTags ?? [])
-            .Select(item => FormattableString.Invariant($"{item.Tag} ({item.RecordCount})"));
-        sb.AppendLine($"Existing scope tags (record counts): {JsonSerializer.Serialize(vocabulary)}");
-        if (role == MaintenanceRole.TagBackfill)
+        if (tagsOnly == false)
+            sb.AppendLine("Assess relations only. Return an empty tagProposals array.");
+        else
+        {
+            sb.AppendLine("For candidates marked tagEligible=True, aim for 2-3 high-signal lowercase slugs. Use fewer when appropriate, never exceed five, and omit proposals when unsure.");
+            sb.AppendLine("Strongly prefer relevant, established high-frequency scope tags over inventing synonyms.");
+            sb.AppendLine("Tags are 1 to 32 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit.");
+            var vocabulary = SelectScopeVocabulary(scopeTags ?? [])
+                .Select(item => FormattableString.Invariant($"{item.Tag} ({item.RecordCount})"));
+            sb.AppendLine($"Existing scope tags (record counts): {JsonSerializer.Serialize(vocabulary)}");
+        }
+        if (tagsOnly == true && role == MaintenanceRole.Curator)
+            sb.AppendLine($"Propose tags for pending observations in exact scope '{scopeKey}'. Return an empty assessments array.");
+        else if (role == MaintenanceRole.TagBackfill)
         {
             sb.AppendLine($"Propose tags for the active/disputed observations in exact scope '{scopeKey}'. Return an empty assessments array.");
         }

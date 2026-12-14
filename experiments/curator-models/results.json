@@ -1,0 +1,268 @@
+{
+  "summary": {
+    "gpt-6-luna": {
+      "failures": 0,
+      "schema_pass": 8,
+      "violations": 0,
+      "omissions": 0,
+      "correct": 16,
+      "false_links": 0,
+      "f1": {
+        "all": 0.9928571428571429,
+        "curator": 0.9833333333333334,
+        "backfill": 1.0
+      },
+      "median_ms": 6629.0,
+      "max_ms": 11118,
+      "tokens_reported": 8,
+      "tokens": 9609
+    },
+    "gpt-6.2-sol": {
+      "failures": 0,
+      "schema_pass": 8,
+      "violations": 0,
+      "omissions": 0,
+      "correct": 16,
+      "false_links": 0,
+      "f1": {
+        "all": 1.0,
+        "curator": 1.0,
+        "backfill": 1.0
+      },
+      "median_ms": 8909.5,
+      "max_ms": 10772,
+      "tokens_reported": 8,
+      "tokens": 9844
+    }
+  },
+  "luna_wins": 6,
+  "gate": {
+    "complete": true,
+    "classification": true,
+    "tags": true,
+    "speed": true
+  },
+  "recommendation": "gpt-6-luna",
+  "details": {
+    "gpt-6-luna": [
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 4,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 4,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 0.8,
+          "m2": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 4,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 4,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 0,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 0,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 0,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 0,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0,
+          "m4": 1.0
+        }
+      }
+    ],
+    "gpt-6.2-sol": [
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 4,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 4,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 4,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 4,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 0,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 0,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 0,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0,
+          "m4": 1.0
+        }
+      },
+      {
+        "schema": true,
+        "violations": [],
+        "missing": [],
+        "correct": 0,
+        "false_links": 0,
+        "mistakes": [],
+        "f1": {
+          "m1": 1.0,
+          "m2": 1.0,
+          "m3": 1.0,
+          "m4": 1.0
+        }
+      }
+    ]
+  }
+}

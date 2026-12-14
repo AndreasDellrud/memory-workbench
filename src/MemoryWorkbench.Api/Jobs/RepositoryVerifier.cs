@@ -428,7 +428,7 @@ internal static class VerificationProcess
             stop.Token.ThrowIfCancellationRequested();
             if (process.ExitCode == 0)
                 return await sent ? await stdout : null;
-            if (await quotaFailure)
+            if (await quotaFailure && (provider != "claude" || await stdout is { Length: 0 }))
                 onQuota?.Invoke();
             return null;
         }
@@ -508,6 +508,7 @@ internal static class VerificationProcess
             ("agy", "Quota exceeded" or "Quota exceeded.") or
             ("codex", "You've hit your usage limit." or
                 "You exceeded your current quota, please check your plan and billing details.") or
+            ("claude", "Claude AI usage limit reached") or
             ("copilot", "You have exceeded your premium request allowance."))
             return true;
 

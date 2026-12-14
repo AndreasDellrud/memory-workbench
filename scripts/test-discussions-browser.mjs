@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,6 +23,17 @@ const isolatedTemp = join(directory, 'tmp');
 mkdirSync(isolatedHome, { mode: 0o700 });
 mkdirSync(isolatedTemp, { mode: 0o700 });
 const env = { PATH: process.env.PATH, HOME: isolatedHome, TMPDIR: isolatedTemp, DOTNET_ENVIRONMENT: 'Production' };
+const fakeCodex = join(directory, 'fake-codex');
+if (providerScenario) writeFileSync(fakeCodex, `#!/usr/bin/python3
+import sys, json
+assert sys.argv[1] == "app-server"
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request: continue
+    result = {"initialize": {}, "account/read": {"account": {"type": "chatgpt"}},
+        "model/list": {"data": [{"model": model} for model in ["gpt-6-luna", "gpt-6.2-sol", "gpt-6.3-astra"]]}}
+    print(json.dumps(dict(id=request["id"], result=result[request["method"]])), flush=True)
+`, { mode: 0o700 });
 let api;
 let chrome;
 let socket;
@@ -75,9 +86,9 @@ async function startApi(restricted) {
   };
   if (providerScenario) Object.assign(config, {
     SemanticCurator__Executables__agy: '/bin/true',
-    SemanticCurator__Executables__codex: '/bin/true',
+    SemanticCurator__Executables__codex: fakeCodex,
     Verifier__Executables__agy: '/bin/true',
-    Verifier__Executables__codex: '/bin/true',
+    Verifier__Executables__codex: fakeCodex,
     SemanticCurator__Provider: 'agy',
     Verifier__Provider: 'codex'
   });
@@ -280,13 +291,14 @@ async function testDiscussions() {
 }
 
 async function testProviders() {
+  const tags = '#provider-tags';
   const curator = '#provider-curator';
   const verifier = '#provider-verifier';
   const curatorChoice = { provider: 'codex', model: 'gpt-6.2-sol', fallbackProvider: 'agy', fallbackModel: null };
   const verifierChoice = { provider: 'agy', model: null, fallbackProvider: 'codex', fallbackModel: 'gpt-6.3-astra' };
 
   async function dashboard() {
-    const response = await fetch(base + '/api/dashboard');
+    const response = await fetch(base + '/api/dashboard', { headers: { 'X-Provider-Picker': 'open' } });
     assert.equal(response.status, 200);
     return response.json();
   }
@@ -309,7 +321,7 @@ async function testProviders() {
   await startApi(true);
   const authorization = { Authorization: 'Bearer ' + secret };
   assert.equal((await fetch(base + '/api/dashboard', { headers: authorization })).status, 403);
-  for (const role of ['curator', 'verifier']) {
+  for (const role of ['curator', 'tags', 'verifier']) {
     assert.equal((await fetch(base + '/api/operator/providers/' + role, {
       method: 'PUT', headers: { ...authorization, 'Content-Type': 'application/json' }, body: JSON.stringify(curatorChoice)
     })).status, 403);
@@ -321,14 +333,19 @@ async function testProviders() {
   await contains(`${curator} [data-next]`, 'Antigravity · Provider default');
   await contains(`${verifier} [data-next]`, 'Codex · Provider default');
   await contains(`${verifier} [data-context]`, '0 mapped project scopes');
-  for (const form of [curator, verifier]) {
+  for (const form of [curator, tags, verifier]) {
     await contains(`${form} [data-fallback]`, 'Off');
     await contains(`${form} [data-attempt]`, 'No attempts recorded');
     assert.equal(await evaluate(`document.querySelector('${form} select[name=fallbackModel]').disabled`), true);
     assert.equal(await evaluate(`document.querySelector('${form} button').disabled`), true);
-    assert.deepEqual(await evaluate(`Array.from(document.querySelector('${form} select[name=provider]').options, option => option.value)`), ['', 'copilot', 'agy', 'codex']);
+    assert.deepEqual(await evaluate(`Array.from(document.querySelector('${form} select[name=provider]').options, option => option.value)`), ['', 'copilot', 'agy', 'codex', 'claude']);
   }
 
+  await until(() => evaluate("document.querySelector('#provider-tags select[name=model]')?.disabled === false"), 'tag discovery');
+  await select(tags, 'provider', 'codex');
+  await select(tags, 'model', 'gpt-6-luna');
+  await click(`${tags} button`);
+  await contains(`${tags} [role=status]`, 'Preferences saved');
   await select(curator, 'provider', 'codex');
   await select(curator, 'model', curatorChoice.model);
   await select(curator, 'fallbackProvider', curatorChoice.fallbackProvider);
@@ -339,6 +356,7 @@ async function testProviders() {
   for (const role of [before.semanticCurator, before.verifier]) {
     assert.deepEqual(role.allowedProviders, ['agy', 'codex']);
     assert.equal(Object.hasOwn(role.models, 'copilot'), false);
+    assert.equal(Object.hasOwn(role.models, 'claude'), false);
   }
   expectSelection(before.semanticCurator, { provider: 'agy', model: null, fallbackProvider: null, fallbackModel: null });
   expectSelection(before.verifier, { provider: 'codex', model: null, fallbackProvider: null, fallbackModel: null });
@@ -370,6 +388,7 @@ async function testProviders() {
   await stop(api);
   await startApi(false);
   const restarted = await dashboard();
+  expectSelection(restarted.tagGeneration, { provider: 'codex', model: 'gpt-6-luna' });
   expectSelection(restarted.semanticCurator, curatorChoice);
   expectSelection(restarted.verifier, verifierChoice);
   await cdp('Page.navigate', { url: base });

@@ -66,8 +66,10 @@ public sealed partial class CompanionAccessTests
                         sp.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>(),
                         sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<CliSemanticCuratorAdvisor>>())
                         {
-                            Discover = (path, _) =>
+                            Discover = (provider, path, _) =>
                             {
+                                if (provider == "agy") return Task.FromResult(ModelCatalog.Unsupported);
+                                if (provider == "codex") return Task.FromResult(new ModelCatalog(["gpt-6.2-sol", "gpt-6-luna"], "Fixture"));
                                 Assert.Equal(alternate, path);
                                 return Task.FromResult(new ModelCatalog(["gpt-13.2"], "Fixture"));
                             },
@@ -96,7 +98,7 @@ public sealed partial class CompanionAccessTests
                 return (await result.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("runId").GetString()!;
             }
             var withFallback = new { provider = "agy", fallbackProvider = "codex", fallbackModel = "gpt-6.2-sol" };
-            await Save("curator", withFallback);
+            await Save("tags", withFallback);
             await Save("verifier", withFallback);
             var active = await Queue(13);
             try
@@ -104,7 +106,7 @@ public sealed partial class CompanionAccessTests
                 for (var i = 0; i < 200 && !File.Exists(log); i++)
                     await Task.Delay(50);
                 Assert.True(File.Exists(log));
-                await Save("curator", new { provider = "codex" });
+                await Save("tags", new { provider = "codex" });
             }
             finally
             {
@@ -118,7 +120,7 @@ public sealed partial class CompanionAccessTests
             var assessment = Assert.Single(await VerificationAssessmentsAsync(client, claim.Id));
             Assert.Equal("repository-verifier:codex:gpt-6.2-sol", assessment.VerifierIdentity);
             var dashboard = await client.GetFromJsonAsync<JsonElement>("/api/dashboard");
-            foreach (var role in new[] { "semanticCurator", "verifier" })
+            foreach (var role in new[] { "tagGeneration", "verifier" })
             {
                 var attempt = dashboard.GetProperty(role).GetProperty("lastAttempt");
                 Assert.Equal("codex", attempt.GetProperty("provider").GetString());
@@ -129,10 +131,10 @@ public sealed partial class CompanionAccessTests
             await WaitForRunAsync(client, "batch", await Queue(1));
             Assert.Equal(["primary", "fallback", "fallback", "primary", "verification", "default"], File.ReadAllLines(log));
             var next = await client.GetFromJsonAsync<JsonElement>("/api/dashboard");
-            Assert.False(next.GetProperty("semanticCurator").GetProperty("lastAttempt").GetProperty("fallbackUsed").GetBoolean());
+            Assert.False(next.GetProperty("tagGeneration").GetProperty("lastAttempt").GetProperty("fallbackUsed").GetBoolean());
 
             var explicitModel = new { provider = "copilot", model = "gpt-13.2" };
-            await Save("curator", explicitModel);
+            await Save("tags", explicitModel);
             await Save("verifier", explicitModel);
             await WaitForRunAsync(client, "batch", await Queue(1));
             var selected = await app.Services.GetRequiredService<ProviderSettings>().VerifierAsync(default);
@@ -140,13 +142,13 @@ public sealed partial class CompanionAccessTests
             Assert.Equal(["explicit", "explicit"], File.ReadAllLines(log)[^2..]);
 
             var copilot = new { provider = "copilot" };
-            await Save("curator", copilot);
+            await Save("tags", copilot);
             await Save("verifier", copilot);
             await WaitForRunAsync(client, "batch", await Queue(1));
             var verifier = await app.Services.GetRequiredService<ProviderSettings>().VerifierAsync(default);
             await verifier.ExamineAsync("example", [claim], default);
             var current = await client.GetFromJsonAsync<JsonElement>("/api/dashboard");
-            foreach (var role in new[] { "semanticCurator", "verifier" })
+            foreach (var role in new[] { "tagGeneration", "verifier" })
             {
                 var attempt = current.GetProperty(role).GetProperty("lastAttempt");
                 Assert.Equal("copilot", attempt.GetProperty("provider").GetString());
@@ -160,11 +162,11 @@ public sealed partial class CompanionAccessTests
             var config = app.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
             var calls = File.ReadAllLines(log);
             var subscription = new { provider = "codex", fallbackProvider = "agy" };
-            await Save("curator", subscription);
+            await Save("tags", subscription);
             await Save("verifier", subscription);
             config["SemanticCurator:CodexAuthFile"] = "/missing/auth.json";
             config["Verifier:CodexAuthFile"] = "/missing/auth.json";
-            foreach (var role in new[] { "curator", "verifier" })
+            foreach (var role in new[] { "tags", "verifier" })
             {
                 using var result = await PutProviderSettingsAsync(client, role, token, JsonContent.Create(subscription));
                 Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);

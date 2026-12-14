@@ -36,7 +36,9 @@ internal sealed class CliRepositoryVerificationAdvisor
         model = CodexAdvisorProcess.EffectiveModel(provider, options["Model"]?.Trim(), codexAuthFile);
         timeoutSeconds = int.TryParse(options["TimeoutSeconds"], out var seconds) ? Math.Clamp(seconds, 1, 60) : 15;
 
-        if (provider is null || !AllowedProviders(options).Contains(provider))
+        if (provider is null || !AllowedProviders(options).Contains(provider)
+            || provider == "claude" && !string.IsNullOrEmpty(model)
+                && !ClaudeAdvisorProcess.Catalog(options["ClaudePublicModels"]).Listed(model))
             return;
 
         var path = options["Executable"]?.Trim() ?? ProviderRuntime.DefaultExecutable(provider);
@@ -47,7 +49,7 @@ internal sealed class CliRepositoryVerificationAdvisor
     internal static string[] AllowedProviders(IConfigurationSection options) =>
         ProviderPolicy.ReadAllowed(options, DefaultAllowedProviders);
 
-    internal string? Provider => provider is "agy" or "codex" or "copilot" ? provider : null;
+    internal string? Provider => provider is "agy" or "codex" or "copilot" or "claude" ? provider : null;
     internal bool Available => executable is not null && File.Exists(executable);
     internal Action? OnAttempt { get; init; }
     internal Action? OnQuota { get; init; }
@@ -69,7 +71,7 @@ internal sealed class CliRepositoryVerificationAdvisor
         {
             timeout.Token.ThrowIfCancellationRequested();
             var prompt = BuildPrompt(inputs, timeout.Token, out var included,
-                OperatingSystem.IsWindows() && provider == "agy" ? 15000 : MaximumPromptBytes);
+                OperatingSystem.IsWindows() && provider == "agy" ? 15000 : MaximumPromptBytes, provider == "claude");
             if (included.Count == 0)
                 return Empty();
 
@@ -84,6 +86,9 @@ internal sealed class CliRepositoryVerificationAdvisor
             string? stdin = prompt;
             switch (provider)
             {
+                case "claude":
+                    ClaudeAdvisorProcess.ConfigureVerifier(info, model, timeoutSeconds);
+                    break;
                 case "agy":
                     ProviderRuntime.ConfigureAgy(info);
                     // agy ignores plan mode when --disable-slash-commands is supplied.
@@ -117,6 +122,9 @@ internal sealed class CliRepositoryVerificationAdvisor
             if (output is null)
                 return Empty();
 
+            if (provider == "claude")
+                return ClaudeAdvisorProcess.Extract(output, true) is { } verdicts
+                    ? Parse(Encoding.UTF8.GetBytes(verdicts), included) : Empty();
             return Parse(output, included, agyEnvelope: provider == "agy");
         }
         catch (Exception exception) when (RepositoryVerifier.IsUnavailable(exception, callerToken))
@@ -127,10 +135,13 @@ internal sealed class CliRepositoryVerificationAdvisor
     }
 
     private static string BuildPrompt(IReadOnlyList<RepositoryVerificationInput> inputs, CancellationToken token,
-        out List<RepositoryVerificationInput> included, int limit)
+        out List<RepositoryVerificationInput> included, int limit, bool structured)
     {
         // Keep the prompt ASCII and escape Copilot's @path attachment syntax.
-        var prompt = new StringBuilder(Instructions).Append("\n[");
+        var instructions = structured
+            ? Instructions.Replace("Return only a JSON array", "Return an object with a verdicts array", StringComparison.Ordinal)
+            : Instructions;
+        var prompt = new StringBuilder(instructions).Append("\n[");
         included = [];
         foreach (var input in inputs)
         {

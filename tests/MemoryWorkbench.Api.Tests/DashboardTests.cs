@@ -42,7 +42,7 @@ public sealed partial class CompanionAccessTests
                     services.AddSingleton(sp => new ProviderSettings(sp.GetRequiredService<IDocumentStore>(),
                         sp.GetRequiredService<IConfiguration>(),
                         sp.GetRequiredService<ILogger<CliSemanticCuratorAdvisor>>())
-                        { DefaultExecutable = _ => fakeExecutable, Discover = (_, _) => Task.FromResult(ModelCatalog.Unsupported) });
+                        { DefaultExecutable = _ => fakeExecutable, Discover = (_, _, _) => Task.FromResult(ModelCatalog.Unsupported) });
                 }));
             using var client = app.CreateClient();
             using var response = await client.GetAsync("/api/dashboard");
@@ -65,7 +65,7 @@ public sealed partial class CompanionAccessTests
                 Assert.Equal(allowedProviders,
                     role.GetProperty("allowedProviders").EnumerateArray().Select(value => value.GetString()));
                 var providers = role.GetProperty("providers").EnumerateArray().ToArray();
-                Assert.Equal(new[] { "agy", "codex", "copilot" },
+                Assert.Equal(new[] { "agy", "claude", "codex", "copilot" },
                     providers.Select(entry => entry.GetProperty("id").GetString()).Order());
                 foreach (var entry in providers)
                 {
@@ -87,8 +87,7 @@ public sealed partial class CompanionAccessTests
                 foreach (var allowedProvider in allowedProviders)
                     Assert.Equal(JsonValueKind.Array, models.GetProperty(allowedProvider).ValueKind);
                 if (allowedProviders.Contains("codex"))
-                    Assert.Contains(models.GetProperty("codex").EnumerateArray(),
-                        model => model.GetString() == "gpt-6.2-sol");
+                    Assert.Empty(models.GetProperty("codex").EnumerateArray());
 
                 Assert.Equal(JsonValueKind.Null, role.GetProperty("model").ValueKind);
                 Assert.Equal(JsonValueKind.Null, role.GetProperty("fallbackProvider").ValueKind);
