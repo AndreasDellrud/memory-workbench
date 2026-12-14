@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="MemoryWorkbench.Api.Tests" />
+    <PackageReference Include="ModelContextProtocol" />
+    <ProjectReference Include="../MemoryWorkbench.Core/MemoryWorkbench.Core.csproj" />
+  </ItemGroup>
+</Project>

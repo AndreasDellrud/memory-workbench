@@ -5,6 +5,9 @@ The restricted companion API can explicitly expose one read-only MCP tool,
 to MCP disabled. This is local experimental access, not protected-deployment
 acceptance or automatic private-source enrollment.
 
+For automatic checkout routing from Windows or Linux, see the optional
+[Git project caller](git-project-caller.md).
+
 ## Operator setup
 
 Use an already authorized Workbench database containing only the sources enrolled

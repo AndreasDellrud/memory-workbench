@@ -17,6 +17,12 @@ public sealed class RepositoryVerifier(IConfiguration configuration, TimeProvide
     private const string PolicyVersion = "repository-verifier/v1";
     private const int BatchSize = 8;
 
+    internal bool UseConfiguredAdvisor { get; init; } = true;
+    internal static int MappedScopeCount(IConfiguration configuration) =>
+        configuration.GetSection("Verifier:ScopeRepositories").AsEnumerable(makePathsRelative: true).Count(section =>
+            !string.IsNullOrWhiteSpace(section.Value) && MemoryScope.TryParse(section.Key,
+                MemoryScopeKind.Project, out _, out _));
+
     public RepositoryVerifierStatus Status
     {
         get
@@ -24,9 +30,7 @@ public sealed class RepositoryVerifier(IConfiguration configuration, TimeProvide
             var advisor = new CliRepositoryVerificationAdvisor(configuration.GetSection("Verifier"));
             var enabled = bool.TryParse(configuration["Verifier:Enabled"], out var value) && value;
             return new(enabled, enabled && advisor.Available, advisor.Provider,
-                configuration.GetSection("Verifier:ScopeRepositories").AsEnumerable(makePathsRelative: true).Count(section =>
-                    !string.IsNullOrWhiteSpace(section.Value) && MemoryScope.TryParse(section.Key,
-                        MemoryScopeKind.Project, out _, out _)));
+                MappedScopeCount(configuration));
         }
     }
 
@@ -43,7 +47,7 @@ public sealed class RepositoryVerifier(IConfiguration configuration, TimeProvide
         var repositoryPath = repositories.AsEnumerable()
             .FirstOrDefault(entry => string.Equals(entry.Key, $"{repositories.Path}:{scope}", StringComparison.Ordinal)).Value;
         var advisor = bool.TryParse(configuration["Verifier:Enabled"], out var enabled) && enabled
-            ? Route ?? new ProviderRoute<CliRepositoryVerificationAdvisor>(_ => new(configuration.GetSection("Verifier")), null)
+            ? Route ?? (UseConfiguredAdvisor ? new ProviderRoute<CliRepositoryVerificationAdvisor>(_ => new(configuration.GetSection("Verifier")), null) : null)
             : null;
 
         var results = new List<TrustedVerificationExamination>();
@@ -184,13 +188,13 @@ internal sealed partial class RepositorySnapshot(string gitDirectory, string com
     internal static async Task<RepositorySnapshot?> OpenAsync(string? repositoryPath, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(repositoryPath) || !Path.IsPathFullyQualified(repositoryPath)
-            || repositoryPath.Split(Path.DirectorySeparatorChar).Any(part => part is "." or ".."))
+            || repositoryPath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part is "." or ".."))
             return null;
 
         var root = new DirectoryInfo(Path.GetFullPath(repositoryPath));
         for (var directory = root; directory is not null; directory = directory.Parent)
         {
-            if (!directory.Exists || directory.LinkTarget is not null)
+            if (!directory.Exists || IsLink(directory))
                 return null;
         }
 
@@ -203,9 +207,12 @@ internal sealed partial class RepositorySnapshot(string gitDirectory, string com
         return IsObjectId(commit) ? new RepositorySnapshot(gitDirectory, commit!) : null;
     }
 
+    private static bool IsLink(FileSystemInfo entry) =>
+        entry.LinkTarget is not null || (entry.Attributes & FileAttributes.ReparsePoint) != 0;
+
     private static bool IsUnlinkedGitMetadata(DirectoryInfo root, CancellationToken token)
     {
-        if (!root.Exists || root.LinkTarget is not null)
+        if (!root.Exists || IsLink(root))
             return false;
 
         // Git may follow refs and object alternates outside an otherwise unlinked checkout.
@@ -216,9 +223,10 @@ internal sealed partial class RepositorySnapshot(string gitDirectory, string com
             foreach (var entry in directory.EnumerateFileSystemInfos())
             {
                 token.ThrowIfCancellationRequested();
-                if (entry.LinkTarget is not null || entry.Name is "commondir" or "alternates" or "http-alternates")
+                var name = OperatingSystem.IsWindows() ? entry.Name.ToLowerInvariant() : entry.Name;
+                if (IsLink(entry) || name is "commondir" or "alternates" or "http-alternates")
                     return false;
-                if (entry is DirectoryInfo child && (directory != root || entry.Name is "objects" or "refs" or "reftable"))
+                if (entry is DirectoryInfo child && (directory != root || name is "objects" or "refs" or "reftable"))
                     directories.Push(child);
             }
         }
@@ -244,7 +252,9 @@ internal sealed partial class RepositorySnapshot(string gitDirectory, string com
         foreach (var segment in segments)
         {
             worktreePath = Path.Combine(worktreePath, segment);
-            if (new FileInfo(worktreePath).LinkTarget is not null)
+            var entry = new FileInfo(worktreePath);
+            if (entry.LinkTarget is not null || (OperatingSystem.IsWindows() && entry.Attributes != (FileAttributes)(-1)
+                && entry.Attributes.HasFlag(FileAttributes.ReparsePoint)))
                 return null;
         }
 
@@ -352,9 +362,12 @@ internal sealed partial class RepositorySnapshot(string gitDirectory, string com
 
     private static Task<byte[]?> GitAsync(string gitDirectory, int maxBytes, CancellationToken token, params string[] arguments)
     {
-        var startInfo = VerificationProcess.Create("/usr/bin/git", "/");
+        var git = ProviderRuntime.DefaultExecutable("git");
+        if (git.Length == 0)
+            return Task.FromResult<byte[]?>(null);
+        var startInfo = VerificationProcess.Create(git, Path.GetPathRoot(gitDirectory)!);
         startInfo.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
-        startInfo.Environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
+        startInfo.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
         startInfo.Environment["GIT_NO_REPLACE_OBJECTS"] = "1";
         startInfo.Environment["GIT_NO_LAZY_FETCH"] = "1";
         startInfo.Environment["GIT_ALLOW_PROTOCOL"] = string.Empty;
@@ -378,11 +391,11 @@ internal static class VerificationProcess
             WorkingDirectory = workingDirectory,
             UseShellExecute = false,
             RedirectStandardInput = true,
+            StandardInputEncoding = new UTF8Encoding(false),
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        info.Environment.Clear();
-        info.Environment["PATH"] = "/usr/bin:/bin";
+        ProviderRuntime.ResetEnvironment(info);
         return info;
     }
 

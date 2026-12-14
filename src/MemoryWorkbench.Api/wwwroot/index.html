@@ -367,6 +367,7 @@
     .exact-scope-bar { display: flex; align-items: center; gap: 8px; }
     .exact-scope-bar input { flex: 1; font-family: var(--font-mono); font-size: 12px; }
     .scope-maintenance { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+    #tag-backfill-run { white-space: pre-line; overflow-wrap: anywhere; }
     .scope-maintenance form { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
     .scope-maintenance label { display: flex; flex-direction: column; gap: 4px; }
     .scope-maintenance input { width: 100px; }
@@ -1040,6 +1041,8 @@
             </form>
             <p>Request tag suggestions for up to this many untagged Active or Disputed observations in the selected exact scope. Owner corrections are skipped. Existing tags are preserved.</p>
             <p id="tag-backfill-status" role="status" aria-live="polite"></p>
+            <button type="button" class="btn" id="tag-backfill-refresh" hidden>Refresh run status</button>
+            <p id="tag-backfill-run" role="status" aria-live="polite"></p>
             <form id="tag-merge-form">
               <label class="field-label" for="tag-merge-source">Source tag
                 <input id="tag-merge-source" class="text-input tag-merge-input" type="text" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,31}" title="Enter a tag of 1–32 letters, digits, dots, underscores or hyphens, beginning with a letter or digit." required>
@@ -1316,7 +1319,7 @@
       </div>
       <p class="provider-context" data-context hidden></p>
       <dl class="provider-summary" aria-live="polite">
-        <dt>Next job</dt>
+        <dt>Saved primary</dt>
         <dd data-next>Checking…</dd>
         <dt>Quota fallback</dt>
         <dd data-fallback>Checking…</dd>
@@ -1342,6 +1345,7 @@
           <select class="select-input" name="fallbackModel"></select>
         </label>
       </fieldset>
+      <ul class="provider-details" data-provider-details aria-label="Provider availability"></ul>
       <div class="provider-actions">
         <button type="submit" class="btn btn-primary" disabled>Save</button>
         <p role="status"></p>
@@ -1540,6 +1544,7 @@
       let searchDebounce = null;
       let maintenanceScope = '';
       let maintenanceScopeVersion = 0;
+      let tagBackfill = null;
 
       async function request(url, options) {
         const res = await fetch(url, options);
@@ -1783,6 +1788,71 @@
         }
       }
 
+      function summarizeTagBackfill(run) {
+        const summary = [
+          `Completed ${formatExactTime(run.completedAtUtc)}`,
+          `${run.changedItems} changed, ${run.examinedItems} of ${run.eligibleItems} eligible examined (limit ${run.maxItems})`
+        ];
+        if (run.budgetExhausted) summary.push('Item budget exhausted');
+
+        const details = run.backfill;
+        if (details) {
+          if (details.reason) summary.push(details.reason);
+          summary.push(
+            `${details.attemptedBatches} batches attempted, ${details.providerFailures} provider failures, ${details.invalidOutputs} invalid outputs, ${details.emptyResponses} empty responses`,
+            `${details.usableProposals} of ${details.receivedProposals} proposals usable`
+          );
+          if (details.deadlineReached && !details.reason) summary.push('Deadline reached');
+        }
+        return summary.join(' · ');
+      }
+
+      async function loadTagBackfillRuns(selection) {
+        if (tagBackfill !== selection) return;
+        selection.request?.abort();
+        clearTimeout(selection.timer);
+        const ctrl = new AbortController();
+        selection.request = ctrl;
+        const status = $('#tag-backfill-run');
+        const refresh = $('#tag-backfill-refresh');
+        refresh.hidden = true;
+        try {
+          const runs = await request(`/api/memory-maintenance/runs?scope=${encodeURIComponent(selection.scope)}`, { signal: ctrl.signal });
+          if (ctrl.signal.aborted || tagBackfill !== selection) return;
+          const completed = runs.filter(run =>
+            run.project === selection.scope && run.role === 'TagBackfill' && run.completedAtUtc);
+          const latest = completed.reduce((last, run) =>
+            !last || Date.parse(run.completedAtUtc) > Date.parse(last.completedAtUtc) ? run : last, null);
+          const parts = [];
+          for (const id of selection.pending) {
+            const result = completed.find(run => run.id === id);
+            if (result) {
+              selection.pending.delete(id);
+              selection.results.unshift(result);
+            } else {
+              parts.push(`Queued run ${id}. Waiting for completion.`);
+            }
+          }
+          const visible = [...selection.results];
+          if (latest && !selection.results.some(run => run.id === latest.id)) visible.push(latest);
+          for (const run of visible) parts.push(`Run ${run.id} · ${summarizeTagBackfill(run)}`);
+          if (!parts.length) parts.push('No completed tag backfill runs for this scope.');
+          status.textContent = parts.join('\n');
+        } catch {
+          if (ctrl.signal.aborted || tagBackfill !== selection) return;
+          status.textContent = selection.pending.size
+            ? `Run history unavailable for ${[...selection.pending].join(', ')}.`
+            : 'Could not load tag backfill run history.';
+          refresh.hidden = false;
+        }
+        if (selection.pending.size && Date.now() >= selection.pollUntil) {
+          status.textContent += ' Automatic checks paused. Refresh to check again.';
+          refresh.hidden = false;
+        } else if (selection.pending.size) {
+          selection.timer = setTimeout(() => loadTagBackfillRuns(selection), 5000);
+        }
+      }
+
       async function loadMemories(nextOffset, focusList = false, refreshInspector = false) {
         memoryCtrl?.abort();
         const ctrl = new AbortController();
@@ -1808,6 +1878,13 @@
           maintenanceScope = state.query.project;
           maintenanceScopeVersion++;
           $('#tag-backfill-status').textContent = '';
+          $('#tag-backfill-run').textContent = '';
+          $('#tag-backfill-refresh').hidden = true;
+          $('#tag-backfill-submit').disabled = false;
+          tagBackfill?.request?.abort();
+          clearTimeout(tagBackfill?.timer);
+          tagBackfill = maintenanceScope ? { scope: maintenanceScope, pending: new Set(), results: [] } : null;
+          if (tagBackfill) loadTagBackfillRuns(tagBackfill);
           $('#verify-status').textContent = '';
           $('#tag-merge-form').reset();
           $('#tag-merge-status').textContent = '';
@@ -2356,6 +2433,7 @@
         sourcesCtrl = ctrl;
         try {
           const { sources: rows, semanticCurator: curator, verifier } = await request('/api/dashboard', {
+            headers: $('#provider-settings').open ? { 'X-Provider-Picker': 'open' } : {},
             signal: ctrl.signal, cache: 'no-store'
           });
           if (ctrl.signal.aborted) return;
@@ -2847,27 +2925,40 @@
         }
       });
 
+      $('#tag-backfill-refresh').onclick = () => {
+        if (!tagBackfill) return;
+        tagBackfill.pollUntil = Date.now() + 120000;
+        loadTagBackfillRuns(tagBackfill);
+      };
+
       $('#tag-backfill-form').addEventListener('submit', async e => {
         e.preventDefault();
-        const scope = state.query.project;
+        const selection = tagBackfill;
         const input = $('#tag-backfill-max');
-        if (!scope || !input.reportValidity()) return;
         const button = $('#tag-backfill-submit');
+        if (!selection || button.disabled || !input.reportValidity()) return;
+        const maxItems = Number(input.value);
         const status = $('#tag-backfill-status');
         button.disabled = true;
         status.textContent = 'Requesting tag backfill…';
         try {
           const { token } = await request('/api/antiforgery');
+          if (tagBackfill !== selection) return;
           const result = await request('/api/memory/tag-backfill', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', RequestVerificationToken: token },
-            body: JSON.stringify({ scope, maxItems: Number(input.value) })
+            body: JSON.stringify({ scope: selection.scope, maxItems })
           });
-          if (state.query.project === scope) status.textContent = `Tag backfill accepted for ${scope}. Run ID: ${result.runId}. Acceptance does not mean tags have been added.`;
+          if (tagBackfill !== selection) return;
+          selection.pending.add(result.runId);
+          selection.pollUntil = Date.now() + 120000;
+          $('#tag-backfill-run').textContent = `Queued run ${result.runId}. Waiting for completion.`;
+          status.textContent = '';
+          loadTagBackfillRuns(selection);
         } catch (err) {
-          if (state.query.project === scope) status.textContent = `Tag backfill could not be requested: ${err.message}`;
+          if (tagBackfill === selection) status.textContent = `Tag backfill could not be requested: ${err.message}`;
         } finally {
-          button.disabled = false;
+          if (tagBackfill === selection) button.disabled = false;
         }
       });
 

@@ -39,8 +39,8 @@ internal sealed class CliRepositoryVerificationAdvisor
         if (provider is null || !AllowedProviders(options).Contains(provider))
             return;
 
-        var path = options["Executable"]?.Trim() ?? $"/usr/bin/{provider}";
-        if (Path.IsPathFullyQualified(path))
+        var path = options["Executable"]?.Trim() ?? ProviderRuntime.DefaultExecutable(provider);
+        if (ProviderRuntime.Installed(path))
             executable = path;
     }
 
@@ -68,15 +68,13 @@ internal sealed class CliRepositoryVerificationAdvisor
         try
         {
             timeout.Token.ThrowIfCancellationRequested();
-            var prompt = BuildPrompt(inputs, timeout.Token, out var included);
+            var prompt = BuildPrompt(inputs, timeout.Token, out var included,
+                OperatingSystem.IsWindows() && provider == "agy" ? 15000 : MaximumPromptBytes);
             if (included.Count == 0)
                 return Empty();
 
             using var directory = new IsolatedDirectory();
             var info = VerificationProcess.Create(executable, directory.Path);
-            foreach (var name in new[] { "HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR" })
-                info.Environment[name] = directory.Path;
-
             void AddArguments(params string[] arguments)
             {
                 foreach (var argument in arguments)
@@ -87,7 +85,7 @@ internal sealed class CliRepositoryVerificationAdvisor
             switch (provider)
             {
                 case "agy":
-                    CopyEnvironment(info, "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_API_KEY", "GEMINI_API_KEY");
+                    ProviderRuntime.ConfigureAgy(info);
                     // agy ignores plan mode when --disable-slash-commands is supplied.
                     AddArguments("--output-format", "json", "--sandbox", "--mode", "plan",
                         "--print-timeout", FormattableString.Invariant($"{timeoutSeconds}s"));
@@ -100,10 +98,7 @@ internal sealed class CliRepositoryVerificationAdvisor
                     CodexAdvisorProcess.Configure(info, model, codexAuthFile);
                     break;
                 case "copilot":
-                    info.Environment["COPILOT_HOME"] = directory.Path;
-                    info.Environment["COPILOT_CACHE_HOME"] = directory.Path;
-                    info.Environment["COPILOT_DISABLE_LOGIN_SHELL_ENV"] = "1";
-                    CopyEnvironment(info, "COPILOT_GITHUB_TOKEN", "COPILOT_GH_HOST", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST");
+                    ProviderRuntime.ConfigureCopilot(info);
                     // The allowlist exposes only the tool explicitly disabled by --no-ask-user.
                     AddArguments("--available-tools=ask_user", "--no-ask-user", "--no-bash-env", "--disable-builtin-mcps",
                         "--no-custom-instructions", "--no-auto-update", "--sync-session=off",
@@ -112,6 +107,9 @@ internal sealed class CliRepositoryVerificationAdvisor
                         AddArguments($"--model={model}");
                     break;
             }
+
+            if (OperatingSystem.IsWindows() && !ProviderRuntime.FitsWindowsCommandLine(info))
+                return Empty();
 
             var output = await VerificationProcess.RunAsync(info, MaximumOutputBytes, stdin, timeout.Token,
                 provider, OnAttempt, OnQuota);
@@ -128,15 +126,8 @@ internal sealed class CliRepositoryVerificationAdvisor
         }
     }
 
-    private static void CopyEnvironment(ProcessStartInfo info, params string[] names)
-    {
-        foreach (var name in names)
-            if (Environment.GetEnvironmentVariable(name) is { Length: > 0 } value)
-                info.Environment[name] = value;
-    }
-
     private static string BuildPrompt(IReadOnlyList<RepositoryVerificationInput> inputs, CancellationToken token,
-        out List<RepositoryVerificationInput> included)
+        out List<RepositoryVerificationInput> included, int limit)
     {
         // Keep the prompt ASCII and escape Copilot's @path attachment syntax.
         var prompt = new StringBuilder(Instructions).Append("\n[");
@@ -144,7 +135,7 @@ internal sealed class CliRepositoryVerificationAdvisor
         foreach (var input in inputs)
         {
             token.ThrowIfCancellationRequested();
-            var remaining = MaximumPromptBytes - prompt.Length - 2;
+            var remaining = limit - prompt.Length - 2;
             if (remaining <= 0)
                 break;
 

@@ -2,11 +2,13 @@
   <Folder Name="/src/">
     <Project Path="src/MemoryWorkbench.Api/MemoryWorkbench.Api.csproj" />
     <Project Path="src/MemoryWorkbench.AppHost/MemoryWorkbench.AppHost.csproj" />
+    <Project Path="src/MemoryWorkbench.Caller/MemoryWorkbench.Caller.csproj" />
     <Project Path="src/MemoryWorkbench.Core/MemoryWorkbench.Core.csproj" />
     <Project Path="src/MemoryWorkbench.Persistence/MemoryWorkbench.Persistence.csproj" />
     <Project Path="src/MemoryWorkbench.Telemetry/MemoryWorkbench.Telemetry.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/CuratorFixture/CuratorFixture.csproj" />
     <Project Path="tests/MemoryWorkbench.Api.Tests/MemoryWorkbench.Api.Tests.csproj" />
     <Project Path="tests/MemoryWorkbench.Core.Tests/MemoryWorkbench.Core.Tests.csproj" />
     <Project Path="tests/MemoryWorkbench.Persistence.Tests/MemoryWorkbench.Persistence.Tests.csproj" />

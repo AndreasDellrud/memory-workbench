@@ -144,16 +144,18 @@ public sealed partial class CompanionAccessTests
                 .UseSetting("SemanticCurator:AllowedProviders:0", "codex")
                 .UseSetting("Verifier:AllowedProviders:0", "codex")
                 .UseSetting("Verifier:Enabled", "true")
-                .UseSetting("Verifier:Executable", "/bin/true")))
+                .UseSetting("Verifier:Executable", Environment.ProcessPath)))
             {
                 using var restricted = tightened.CreateClient();
                 var status = await restricted.GetFromJsonAsync<JsonElement>("/api/dashboard");
                 var curator = status.GetProperty("semanticCurator");
-                AssertProviderSelection(curator, "codex", "gpt-6.2-sol");
+                AssertProviderSelection(curator, "codex", "gpt-6.2-sol", "agy");
+                Assert.True(curator.GetProperty("stale").GetBoolean());
                 Assert.Equal("codex", Assert.Single(curator.GetProperty("allowedProviders").EnumerateArray()).GetString());
                 var verifier = status.GetProperty("verifier");
                 Assert.False(verifier.GetProperty("active").GetBoolean());
-                Assert.Equal(JsonValueKind.Null, verifier.GetProperty("provider").ValueKind);
+                Assert.Equal("copilot", verifier.GetProperty("provider").GetString());
+                Assert.True(verifier.GetProperty("stale").GetBoolean());
                 Assert.Contains("No valid provider", verifier.GetProperty("reason").GetString());
             }
 
@@ -179,15 +181,25 @@ public sealed partial class CompanionAccessTests
     private static WebApplicationFactory<Program> WithProviderSettings(StandaloneApp standalone, string connectionString) =>
         standalone.WithWebHostBuilder(builder => builder
             .UseSetting("ConnectionStrings:workbench", connectionString)
+            .UseSetting("SemanticCurator:Executables:agy", Environment.ProcessPath)
+            .UseSetting("SemanticCurator:Executables:codex", Environment.ProcessPath)
+            .UseSetting("Verifier:Executables:codex", Environment.ProcessPath)
             .UseSetting("SemanticCurator:Enabled", "false")
             .UseSetting("SemanticCurator:Provider", "agy")
             .UseSetting("SemanticCurator:AllowedProviders", "agy,codex")
             .UseSetting("Verifier:Enabled", "false")
             .UseSetting("Verifier:Provider", "copilot")
-            .UseSetting("Verifier:Executable", "/bin/true")
+            .UseSetting("Verifier:Executable", Environment.ProcessPath)
             .UseSetting("Verifier:AllowedProviders", "copilot,codex")
             .UseSetting("Verifier:ScopeRepositories:Synthetic", "/private/checkout")
-            .ConfigureServices(services => services.AddSingleton<IStartupFilter>(new AddressFilter(IPAddress.Loopback))));
+            .ConfigureServices(services =>
+            {
+                services.AddSingleton<IStartupFilter>(new AddressFilter(IPAddress.Loopback));
+                services.AddSingleton(sp => new MemoryWorkbench.Api.Jobs.ProviderSettings(sp.GetRequiredService<Marten.IDocumentStore>(),
+                    sp.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>(),
+                    sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<MemoryWorkbench.Api.Jobs.CliSemanticCuratorAdvisor>>())
+                    { Discover = (_, _) => Task.FromResult(MemoryWorkbench.Api.Jobs.ModelCatalog.Unsupported) });
+            }));
 
     private static async Task<HttpResponseMessage> PutProviderSettingsAsync(
         HttpClient client, string role, string token, HttpContent content)

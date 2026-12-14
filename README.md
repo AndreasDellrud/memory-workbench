@@ -110,7 +110,11 @@ The equivalent operator request is `POST /api/memory/tag-backfill` with JSON
 `{ "scope": "personal", "maxItems": 100 }`. Like other scope-management
 actions, it requires loopback access and the antiforgery cookie and request token.
 A `202 Accepted` response contains the queued `runId`. Find its result in
-`GET /api/memory-maintenance/runs?scope=personal`.
+`GET /api/memory-maintenance/runs?scope=personal` or in the selected scope panel.
+The run’s `backfill` summary reports attempted batches, failures, invalid and
+empty responses, and proposals received and usable. Compare these with
+`changedItems` and the reason given for skipped work. See the
+[Windows fixture check](docs/tag-backfill-validation.md) for a synthetic test.
 
 Select **Verify scope** in scope maintenance to queue a repository check for up to
 1–1,000 active or disputed project memories. The loopback operator endpoint
@@ -269,19 +273,43 @@ with excerpts from the current memory scope.
 Open **Providers** on the operator dashboard. Save **Semantic Curator**
 (including tag backfill) and **Tier 2 Verifier** independently. Choose **Provider
 default** to clear a previous model override. Subscription-backed Codex then uses
-`gpt-6.2-sol`. Other providers receive no model argument. The model
-lists are static, provider-specific choices. Account access and installed CLI
-support can vary. A private service model appears as **Local model**. Select a
-listed model or the default before replacing that setting.
+`gpt-6.2-sol`. Other providers receive no model argument.
+
+The dashboard lists every supported provider for each role. Only allowed
+providers are checked. Copilot discovery uses the service's CLI executable and
+token environment in a disposable home. It does not use a developer's saved
+interactive login. Opening **Providers** also requests discovery for disabled
+roles. Refresh to check for changes. Saves and new jobs recheck the selected
+providers. If the CLI reports that the service is signed out, Workbench blocks that provider.
+If the CLI cannot negotiate SDK protocol 4 or model listing fails, only
+**Provider default** is offered for Copilot. An unavailable explicit primary
+stops that advisor. An unavailable fallback leaves the primary in use.
+
+Workbench uses the [Copilot SDK model listing](https://docs.github.com/en/copilot/how-tos/copilot-sdk/troubleshooting/compatibility)
+and passes an explicit [CLI model](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference)
+only when selected. The SDK runs against the installed executable over stdio.
+No bundled CLI is downloaded. Discovery filters custom models, disabled policy
+entries and unrecognized identifiers. To expose additional **public** IDs, set
+`SemanticCurator__CopilotPublicModels` or `Verifier__CopilotPublicModels` to a
+comma-separated list. Only IDs also returned by that role's runtime qualify.
+Use public IDs only. Codex and Antigravity have unverified model lists and
+sign-in status. Their private service settings appear as **Local model**.
 
 Each save replaces just that role's preference in the local Workbench PostgreSQL
 database. The worker reads it at the start of the next maintenance run, with no
 restart. A running job keeps its choices across batches. Service configuration
 supplies the initial selections and still controls enablement, allowed providers,
-timeouts, credentials and exact repository mappings. A custom executable applies
-only to its original configured provider. Other providers use
-`/usr/bin/<provider>`. Saving a disabled role prepares its next selection without
-enabling it. Tier 1 Git checks and verification of ordinary submissions are unchanged.
+timeouts, credentials and exact repository mappings. The role's `Executable`
+override applies only to its original configured provider. For other selections
+or when that override is absent, use absolute per-provider paths such as
+`Verifier__Executables__copilot` or `SemanticCurator__Executables__codex`.
+Defaults are `/usr/bin/<provider>` on Linux and native `.exe` files on the
+Windows service PATH. Windows also needs `git.exe` on that PATH for repository
+verification. Use trusted absolute directories. Shell shims are unsupported.
+Antigravity runs in a disposable home for both roles. Supply approved service
+credentials through AGY_ADC_AUTH, GOOGLE_APPLICATION_CREDENTIALS, GOOGLE_API_KEY
+or GEMINI_API_KEY. Interactive home-directory credentials are unavailable.
+Saving a disabled role prepares its next selection without enabling it.
 
 Quota fallback is **Off** by default. Choose a different allowed provider only
 if it may receive the same bounded input. An explicit quota diagnostic on a
@@ -315,7 +343,7 @@ An expired login requires renewal outside Workbench. A failed login cannot trigg
 quota fallback. The dashboard's executable check does not verify authentication.
 Check the effective model under the last attempt and confirm usable output.
 
-Both `semanticCurator` and `verifier` expose `allowedProviders`, `models`,
+Both `semanticCurator` and `verifier` expose `providers`, `allowedProviders`, `models`, `stale`,
 `enabled`, `active`, `executableAvailable` and `lastAttempt`. Confirm that
 both allow Codex before setting them. Use the local operator listener. Restricted
 companion credentials cannot perform these requests. The following Bash example

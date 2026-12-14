@@ -24,6 +24,8 @@ public sealed partial class CompanionAccessTests
             var log = Path.Combine(fixture.Root, "calls");
             var gate = Path.Combine(fixture.Root, "continue");
             var primary = fixture.WriteCli($"""
+                [ "$HOME" = "$PWD" ] && [ "$TMPDIR" = "$PWD" ] || exit 2
+                case "$*" in *--disable-slash-commands*) exit 2 ;; esac
                 echo primary >> '{log}'
                 while [ ! -f '{gate}' ]; do sleep 0.05; done
                 echo 'Error: Quota exceeded' >&2
@@ -38,7 +40,8 @@ public sealed partial class CompanionAccessTests
                     echo verification >> '{{log}}'
                     echo '[{"id":"{{claim.Id}}","outcome":"Supported","path":"claim.txt","firstLine":1,"lastLine":1,"quote":"one","rationale":"Exact match."}]' ;;
                   *--model=gpt-6.2-sol*) echo fallback >> '{{log}}'; echo '{}' ;;
-                  *--model=*) exit 2 ;;
+                  *--model=gpt-13.2*) echo explicit >> '{{log}}'; echo '{}' ;;
+                  *--model*) exit 2 ;;
                   *) echo default >> '{{log}}'; echo '{}' ;;
                 esac
                 """);
@@ -62,7 +65,14 @@ public sealed partial class CompanionAccessTests
                     services.AddSingleton(sp => new ProviderSettings(sp.GetRequiredService<IDocumentStore>(),
                         sp.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>(),
                         sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<CliSemanticCuratorAdvisor>>())
-                        { DefaultExecutable = provider => provider is "codex" or "copilot" ? alternate : "/missing" });
+                        {
+                            Discover = (path, _) =>
+                            {
+                                Assert.Equal(alternate, path);
+                                return Task.FromResult(new ModelCatalog(["gpt-13.2"], "Fixture"));
+                            },
+                            DefaultExecutable = provider => provider is "codex" or "copilot" ? alternate : "/missing"
+                        });
                 }));
             using var client = app.CreateClient();
             var token = await GetOperatorTokenAsync(client);
@@ -121,6 +131,14 @@ public sealed partial class CompanionAccessTests
             var next = await client.GetFromJsonAsync<JsonElement>("/api/dashboard");
             Assert.False(next.GetProperty("semanticCurator").GetProperty("lastAttempt").GetProperty("fallbackUsed").GetBoolean());
 
+            var explicitModel = new { provider = "copilot", model = "gpt-13.2" };
+            await Save("curator", explicitModel);
+            await Save("verifier", explicitModel);
+            await WaitForRunAsync(client, "batch", await Queue(1));
+            var selected = await app.Services.GetRequiredService<ProviderSettings>().VerifierAsync(default);
+            await selected.ExamineAsync("example", [claim], default);
+            Assert.Equal(["explicit", "explicit"], File.ReadAllLines(log)[^2..]);
+
             var copilot = new { provider = "copilot" };
             await Save("curator", copilot);
             await Save("verifier", copilot);
@@ -135,18 +153,25 @@ public sealed partial class CompanionAccessTests
                 Assert.False(attempt.GetProperty("fallbackUsed").GetBoolean());
             }
 
+            Assert.Equal(["explicit", "explicit", "default", "default"], File.ReadAllLines(log)[^4..]);
+
             // A saved choice must not bypass either role's subscription boundary.
             // Neither the synthetic custom executable nor a fallback should start.
             var config = app.Services.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
-            config["SemanticCurator:CodexAuthFile"] = "/missing/auth.json";
-            config["Verifier:CodexAuthFile"] = "/missing/auth.json";
             var calls = File.ReadAllLines(log);
             var subscription = new { provider = "codex", fallbackProvider = "agy" };
             await Save("curator", subscription);
             await Save("verifier", subscription);
+            config["SemanticCurator:CodexAuthFile"] = "/missing/auth.json";
+            config["Verifier:CodexAuthFile"] = "/missing/auth.json";
+            foreach (var role in new[] { "curator", "verifier" })
+            {
+                using var result = await PutProviderSettingsAsync(client, role, token, JsonContent.Create(subscription));
+                Assert.Equal(HttpStatusCode.BadRequest, result.StatusCode);
+            }
             await WaitForRunAsync(client, "batch", await Queue(1));
             var isolated = await app.Services.GetRequiredService<ProviderSettings>().VerifierAsync(default);
-            Assert.Equal("repository-verifier:codex:gpt-6.2-sol", isolated.Route!.Current.Identity);
+            Assert.Null(isolated.Route);
             await isolated.ExamineAsync("example", [claim], default);
             Assert.Equal(calls, File.ReadAllLines(log));
             var afterFailure = await client.GetStringAsync("/api/dashboard");

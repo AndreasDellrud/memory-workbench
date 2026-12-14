@@ -114,18 +114,18 @@ public sealed class CliSemanticCuratorAdvisor(
         CancellationToken cancellationToken = default)
     {
         if (!selection.Active || candidates.Count == 0 || role is not (MaintenanceRole.Curator or MaintenanceRole.TagBackfill))
-            return SemanticCuratorAdvice.Empty;
+            return SemanticCuratorAdvice.Empty with { Response = CuratorResponse.NotAttempted };
 
         var provider = selection.Provider!;
         var executable = string.IsNullOrWhiteSpace(options.Executable)
-            ? $"/usr/bin/{provider}"
+            ? ProviderRuntime.DefaultExecutable(provider)
             : options.Executable;
-        if (!File.Exists(executable))
+        if (!ProviderRuntime.Installed(executable))
         {
             logger?.LogWarning(
                 "Semantic curator advisor '{Provider}' skipped because its executable does not exist.",
                 provider);
-            return SemanticCuratorAdvice.Empty;
+            return SemanticCuratorAdvice.Empty with { Response = CuratorResponse.NotAttempted };
         }
 
         var candidateBatch = candidates
@@ -147,7 +147,7 @@ public sealed class CliSemanticCuratorAdvisor(
             .ToArray();
 
         if (candidateBatch.Length == 0 || (activeBatch.Length == 0 && candidateBatch.All(record => record.Tags.Length > 0)))
-            return SemanticCuratorAdvice.Empty;
+            return SemanticCuratorAdvice.Empty with { Response = CuratorResponse.NotAttempted };
 
         var prompt = SemanticCuratorProtocol.BuildPrompt(scopeKey, candidateBatch, activeBatch, scopeTags, role);
         var timeoutSeconds = Math.Clamp(options.TimeoutSeconds, 5, 180);
@@ -160,12 +160,19 @@ public sealed class CliSemanticCuratorAdvisor(
                 UseShellExecute = false,
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = Encoding.UTF8,
                 RedirectStandardError = true
             };
             var rawOutput = provider == "copilot"
                 ? await RunCopilotAsync(startInfo, prompt, timeoutSeconds, cancellationToken)
                 : await RunProviderAsync(startInfo, provider, prompt, timeoutSeconds, cancellationToken);
-            var payload = provider == "agy" ? ExtractAgyResponse(rawOutput) : rawOutput;
+            var payload = provider switch
+            {
+                "agy" => ExtractAgyResponse(rawOutput),
+                "copilot" => ExtractCopilotResponse(rawOutput),
+                _ => rawOutput
+            };
             var allowedPendingIds = candidateBatch.Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
             var allowedTagIds = candidateBatch.Where(record => record.Tags.Length == 0)
                 .Select(record => record.Id).ToHashSet(StringComparer.Ordinal);
@@ -175,10 +182,11 @@ public sealed class CliSemanticCuratorAdvisor(
                 ? $"semantic-curator:{provider}"
                 : $"semantic-curator:{provider}:{model}";
 
+            if (role == MaintenanceRole.TagBackfill)
+                return SemanticCuratorProtocol.ParseTagResponse(payload, allowedTagIds, advisorIdentity);
+
             return new SemanticCuratorAdvice(
-                role == MaintenanceRole.Curator
-                    ? SemanticCuratorProtocol.ParseAssessments(payload, allowedPendingIds, allowedTargetIds, advisorIdentity)
-                    : [],
+                SemanticCuratorProtocol.ParseAssessments(payload, allowedPendingIds, allowedTargetIds, advisorIdentity),
                 SemanticCuratorProtocol.ParseTagProposals(payload, allowedTagIds, advisorIdentity));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -191,8 +199,45 @@ public sealed class CliSemanticCuratorAdvisor(
                 "Semantic curator advisor '{Provider}' failed ({Failure}); falling back to deterministic curation.",
                 provider,
                 exception.GetType().Name);
-            return SemanticCuratorAdvice.Empty;
+            return SemanticCuratorAdvice.Empty with { Response = CuratorResponse.ProviderFailure };
         }
+    }
+
+    private static string? ExtractCopilotResponse(string stdout)
+    {
+        // Only a complete assistant turn is advice. Ignore deltas, tool payloads and session metadata.
+        string? content = null;
+        using var reader = new StringReader(stdout);
+        while (reader.ReadLine() is { } line)
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(line, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object
+                    || !root.TryGetProperty("type", out var type)
+                    || type.ValueKind != JsonValueKind.String)
+                    continue;
+
+                // A later partial turn supersedes the last complete message, even on exit 0.
+                if (type.ValueEquals("assistant.message_delta") || type.ValueEquals("assistant.turn_start"))
+                    content = null;
+                if (!type.ValueEquals("assistant.message"))
+                    continue;
+
+                content = root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object
+                    && data.TryGetProperty("content", out var value) && value.ValueKind == JsonValueKind.String
+                    ? value.GetString() : null;
+            }
+            catch (Exception error) when (error is JsonException or InvalidOperationException)
+            {
+                // A truncated final event must never promote an earlier assistant turn.
+                content = null;
+            }
+        }
+        return content;
     }
 
     public static string? ExtractAgyResponse(string? stdout)
@@ -249,25 +294,14 @@ public sealed class CliSemanticCuratorAdvisor(
         try
         {
             startInfo.WorkingDirectory = directory.FullName;
-            // Preserve service authentication while excluding inherited CLI settings and extensions.
-            foreach (var name in startInfo.Environment.Keys.ToArray())
-            {
-                if (name is "COPILOT_GITHUB_TOKEN" or "COPILOT_GH_HOST")
-                    continue;
-                if (name.StartsWith("COPILOT_", StringComparison.OrdinalIgnoreCase)
-                    || name.StartsWith("GITHUB_COPILOT_", StringComparison.OrdinalIgnoreCase))
-                    startInfo.Environment.Remove(name);
-            }
-            startInfo.Environment["COPILOT_HOME"] = directory.FullName;
-            startInfo.Environment["COPILOT_CACHE_HOME"] = directory.FullName;
-            startInfo.Environment["COPILOT_DISABLE_LOGIN_SHELL_ENV"] = "1";
+            ProviderRuntime.ConfigureCopilot(startInfo);
 
             // Restrict the tool list to the one tool this invocation explicitly disables.
             foreach (var argument in new[]
             {
-                "--available-tools=ask_user", "--no-ask-user", "--disable-builtin-mcps",
+                "--available-tools=ask_user", "--no-ask-user", "--no-bash-env", "--disable-builtin-mcps",
                 "--no-custom-instructions", "--no-auto-update", "--sync-session=off",
-                "--log-level=none", "--silent", "--stream=off"
+                "--log-level=none", "--silent", "--stream=off", "--output-format=json"
             })
                 startInfo.ArgumentList.Add(argument);
 
@@ -322,7 +356,7 @@ public sealed class CliSemanticCuratorAdvisor(
         {
             startInfo.ArgumentList.Add("--output-format");
             startInfo.ArgumentList.Add("json");
-            startInfo.ArgumentList.Add("--disable-slash-commands");
+            // As in verification, --disable-slash-commands would turn off plan mode.
             startInfo.ArgumentList.Add("--sandbox");
             startInfo.ArgumentList.Add("--mode");
             startInfo.ArgumentList.Add("plan");
@@ -343,16 +377,30 @@ public sealed class CliSemanticCuratorAdvisor(
             startInfo.ArgumentList.Add($"-p={prompt}");
         }
 
-        return await RunProcessAsync(startInfo, null, timeoutSeconds, cancellationToken);
+        var isolated = Directory.CreateTempSubdirectory("mwb-agy-curator-");
+        try
+        {
+            startInfo.WorkingDirectory = isolated.FullName;
+            ProviderRuntime.ConfigureAgy(startInfo);
+            return await RunProcessAsync(startInfo, null, timeoutSeconds, cancellationToken);
+        }
+        finally
+        {
+            try { isolated.Delete(recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
     }
 
     private async Task<string> RunProcessAsync(
         ProcessStartInfo startInfo, string? stdinPayload, int timeoutSeconds, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (OperatingSystem.IsWindows() && !ProviderRuntime.FitsWindowsCommandLine(startInfo))
+            throw new InvalidOperationException("Advisor command line exceeds Windows limits.");
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start semantic curator executable.");
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var killOnCancellation = timeoutCts.Token.Register(() => TryKill(process));
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         try
@@ -362,7 +410,8 @@ public sealed class CliSemanticCuratorAdvisor(
             var quotaFailure = VerificationProcess.ReadQuotaFailureAsync(process.StandardError.BaseStream,
                 OnQuota is null ? null : selection.Provider, timeoutCts.Token);
             var sent = VerificationProcess.TryWritePromptAsync(process.StandardInput, stdinPayload, timeoutCts.Token);
-            await Task.WhenAll(stdoutTask, quotaFailure, sent, process.WaitForExitAsync(timeoutCts.Token));
+            await Task.WhenAll(stdoutTask, quotaFailure, sent, process.WaitForExitAsync(timeoutCts.Token))
+                .WaitAsync(timeoutCts.Token);
             timeoutCts.Token.ThrowIfCancellationRequested();
 
             var output = await stdoutTask;

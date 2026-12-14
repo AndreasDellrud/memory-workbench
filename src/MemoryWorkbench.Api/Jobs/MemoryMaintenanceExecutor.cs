@@ -53,7 +53,7 @@ public sealed class MemoryMaintenanceExecutor(
                     ? new ProviderRoute<ISemanticCuratorAdvisor>(_ => semanticAdvisor, null)
                     : providers is null ? null : await providers.CuratorAsync(cancellationToken);
                 if (route is not null && route.Current is not NoOpSemanticCuratorAdvisor)
-                    advice = await GetSemanticAdviceAsync(command, route, cancellationToken);
+                    (command, advice) = await GetSemanticAdviceAsync(command, route, cancellationToken);
             }
             else if (role == MaintenanceRole.Verifier && verifyScope)
             {
@@ -174,7 +174,23 @@ public sealed class MemoryMaintenanceExecutor(
         }
     }
 
-    private async Task<SemanticCuratorAdvice> GetSemanticAdviceAsync(
+    internal static async Task<SemanticCuratorAdvice> RunCuratorBatchAsync(
+        ProviderRoute<ISemanticCuratorAdvisor> route,
+        Func<ISemanticCuratorAdvisor, Task<SemanticCuratorAdvice>> invoke,
+        CancellationToken token)
+    {
+        // A quota failure is still a failed batch if the alternate cannot be started.
+        SemanticCuratorAdvice? failure = null;
+        return await route.RunAsync(async cli =>
+        {
+            var result = await invoke(cli);
+            if (result.Response == CuratorResponse.ProviderFailure)
+                failure = result;
+            return result.Response == CuratorResponse.NotAttempted ? failure ?? result : result;
+        }, token);
+    }
+
+    private async Task<(MemoryMaintenanceCommand, SemanticCuratorAdvice)> GetSemanticAdviceAsync(
         MemoryMaintenanceCommand command,
         ProviderRoute<ISemanticCuratorAdvisor> advisor,
         CancellationToken cancellationToken)
@@ -222,6 +238,7 @@ public sealed class MemoryMaintenanceExecutor(
 
         var assessments = new List<SemanticCuratorAssessment>();
         var proposals = new List<SemanticCuratorTagProposal>();
+        var stats = new BackfillDiagnostics();
         // Leave time in the durable worker's 90-second attempt for persistence and verification.
         // A slow sequence of prompts must not discard completed batches on every queue retry.
         using var adviceDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(60), timeProvider ?? TimeProvider.System);
@@ -230,14 +247,18 @@ public sealed class MemoryMaintenanceExecutor(
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (adviceDeadline.IsCancellationRequested)
+            {
+                stats = stats with { DeadlineReached = true };
                 break;
+            }
 
+            stats = stats with { AttemptedBatches = stats.AttemptedBatches + 1 };
             SemanticCuratorAdvice advice;
             try
             {
                 var vocabulary = SemanticCuratorProtocol.SelectScopeVocabulary(
                     tagCounts.Select(item => new SemanticCuratorTagFrequency(item.Key, item.Value))).ToArray();
-                advice = await advisor.RunAsync(cli => cli.AdviseAsync(
+                advice = await RunCuratorBatchAsync(advisor, cli => cli.AdviseAsync(
                     command.Project, command.Role, batch, activeRecords, vocabulary, adviceCancellation.Token), adviceCancellation.Token);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -246,9 +267,24 @@ public sealed class MemoryMaintenanceExecutor(
             }
             catch (OperationCanceledException) when (adviceDeadline.IsCancellationRequested)
             {
+                stats = stats with { DeadlineReached = true };
                 break;
             }
             catch
+            {
+                advice = SemanticCuratorAdvice.Empty with { Response = CuratorResponse.ProviderFailure };
+            }
+
+            var received = advice.ReceivedProposals ?? advice.TagProposals.Count;
+            stats = advice.Response switch
+            {
+                CuratorResponse.NotAttempted => stats with { AttemptedBatches = stats.AttemptedBatches - 1 },
+                CuratorResponse.ProviderFailure => stats with { ProviderFailures = stats.ProviderFailures + 1 },
+                CuratorResponse.InvalidOutput => stats with { InvalidOutputs = stats.InvalidOutputs + 1 },
+                _ when received == 0 => stats with { EmptyResponses = stats.EmptyResponses + 1 },
+                _ => stats with { ReceivedProposals = stats.ReceivedProposals + received }
+            };
+            if (advice.Response != CuratorResponse.Success)
             {
                 continue;
             }
@@ -279,6 +315,8 @@ public sealed class MemoryMaintenanceExecutor(
             }
         }
 
-        return new(assessments, proposals);
+        if (command.Role == MaintenanceRole.TagBackfill)
+            command = command with { Backfill = stats with { UsableProposals = proposals.Count } };
+        return (command, new(assessments, proposals));
     }
 }

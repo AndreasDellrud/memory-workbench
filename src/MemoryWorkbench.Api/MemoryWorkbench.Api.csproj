@@ -4,6 +4,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Aspire.Npgsql" />
+    <!-- Never download or substitute a bundled runtime. Discovery uses the worker executable. -->
+    <PackageReference Include="Microsoft.Copilot.SDK" ExcludeAssets="build;buildTransitive" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <ProjectReference Include="../MemoryWorkbench.Telemetry/MemoryWorkbench.Telemetry.csproj" />
     <ProjectReference Include="../MemoryWorkbench.Core/MemoryWorkbench.Core.csproj" />
