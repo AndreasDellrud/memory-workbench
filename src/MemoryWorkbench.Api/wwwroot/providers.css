@@ -41,7 +41,7 @@
   font-size: 13.5px;
 }
 
-.provider-context, .provider-actions p {
+.provider-context, .provider-details, .provider-actions p {
   color: var(--text-variant);
   font-size: 12px;
 }
@@ -74,3 +74,11 @@
 .provider-fields select { width: 100%; }
 .provider-fields select:disabled { opacity: 0.6; }
 .provider-actions { margin-top: auto; }
+
+.provider-details {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-inline-start: 18px;
+  overflow-wrap: anywhere;
+}

@@ -12,6 +12,8 @@ public sealed record ProjectContextReadResult(
     byte[]? Json = null,
     string? Error = null)
 {
+    internal int RecordCount { get; init; }
+    internal IReadOnlyList<ProjectContextReadResult> Inherited { get; init; } = [];
     internal long StartedAt { get; init; }
     internal bool Filtered { get; init; }
     internal RetrievalAbstention Abstention { get; init; }
@@ -25,9 +27,62 @@ public sealed class ProjectContextReader(
     RetrievalStatisticsWorker statistics,
     IOptions<Microsoft.AspNetCore.Http.Json.JsonOptions> jsonOptions)
 {
-    internal void RecordSuccess(ProjectContextReadResult result, RetrievalChannel channel) =>
+    internal void RecordSuccess(ProjectContextReadResult result, RetrievalChannel channel)
+    {
         statistics.Enqueue(result.Context!, channel, new RetrievalMeasurement(
             Stopwatch.GetElapsedTime(result.StartedAt), result.Filtered, result.Context!.Truncated, result.Abstention));
+        foreach (var ancestor in result.Inherited)
+            RecordSuccess(ancestor, channel);
+    }
+
+    internal async Task<ProjectContextReadResult> ReadHttpAsync(
+        string? project, CompanionGrant? grant, CancellationToken cancellationToken,
+        string? query, int? limit, string[]? tags, ScopeHierarchy? hierarchy)
+    {
+        if (hierarchy is null)
+            return await ReadAsync(project, null, grant, cancellationToken, query, limit, tags);
+
+        var local = await ReadExactAsync(project, null, grant, cancellationToken, query, limit, tags, limit, expanded: true);
+        if (local.Context is null)
+            return local;
+
+        var inherited = new List<ProjectContextReadResult>();
+        var count = local.RecordCount;
+        var remaining = limit - local.Context.TotalAvailableCount;
+        foreach (var parent in hierarchy.Ancestors(local.Context.Project))
+        {
+            CompanionGrant? permission = null;
+            if (grant is not null)
+            {
+                if (!grant.InheritedProjects.TryGetValue(parent, out var sources))
+                    break;
+                // This permission exists only for this exact read. Never widen the request grant.
+                permission = new CompanionGrant(grant.Caller, parent, sources, grant.TokenDigest);
+            }
+
+            var result = await ReadExactAsync(parent, null, permission, cancellationToken, query, limit, tags,
+                remaining is < 0 ? 0 : remaining, expanded: true);
+            if (result.StatusCode == StatusCodes.Status403Forbidden)
+                break;
+            if (result.Context is null)
+                return result;
+
+            count += result.RecordCount;
+            if (grant is not null && count > CompanionAccess.MaximumContextRecords)
+                return new(StatusCodes.Status413PayloadTooLarge);
+            inherited.Add(result);
+            remaining -= result.Context.TotalAvailableCount;
+        }
+
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Local = local.Context,
+            Inherited = inherited.Select(read => read.Context)
+        }, jsonOptions.Value.SerializerOptions);
+        if (grant is not null && bytes.Length > CompanionAccess.MaximumContextBytes)
+            return new(StatusCodes.Status413PayloadTooLarge);
+        return local with { Json = bytes, Inherited = inherited };
+    }
 
     public Task<ProjectContextReadResult> ReadAsync(
         string? project,
@@ -35,14 +90,19 @@ public sealed class ProjectContextReader(
         CancellationToken cancellationToken) =>
         ReadAsync(project, null, grant, cancellationToken);
 
-    public async Task<ProjectContextReadResult> ReadAsync(
+    public Task<ProjectContextReadResult> ReadAsync(
         string? project,
         string? scopeKind,
         CompanionGrant? grant,
         CancellationToken cancellationToken,
         string? query = null,
         int? limit = null,
-        string[]? tags = null)
+        string[]? tags = null) =>
+        ReadExactAsync(project, scopeKind, grant, cancellationToken, query, limit, tags, limit, expanded: false);
+
+    private async Task<ProjectContextReadResult> ReadExactAsync(
+        string? project, string? scopeKind, CompanionGrant? grant, CancellationToken cancellationToken,
+        string? query, int? limit, string[]? tags, int? remaining, bool expanded)
     {
         var startedAt = Stopwatch.GetTimestamp();
         if (!MemoryScope.TryParseOptionalKind(scopeKind, out var expectedKind, out var kindError))
@@ -63,23 +123,29 @@ public sealed class ProjectContextReader(
         }
 
         var filtered = query is not null || normalizedTags.Length > 0;
+        // A scope over the cap cannot be fully authorized. Expanded reads treat it as denied
+        // so the cap cannot reveal the size of an otherwise inaccessible scope.
+        var overflow = expanded ? StatusCodes.Status403Forbidden : StatusCodes.Status413PayloadTooLarge;
+        int recordCount;
         bool? scopeExists = null;
         IReadOnlyList<KnowledgeCandidate> candidates = [];
         IReadOnlyList<AgentMemoryRecord> memories;
         if (grant is null && filtered)
         {
             memories = await memoryRepository.SearchForProjectAsync(scope!.Key, query?.Trim(), normalizedTags, cancellationToken);
+            recordCount = memories.Count;
         }
         else if (grant is not null && filtered)
         {
             var snapshot = await memoryRepository.GetRankedSnapshotAsync(scope!.Key, query?.Trim(), normalizedTags,
                 CompanionAccess.MaximumContextRecords, cancellationToken);
-            if (snapshot.Candidates.Count + snapshot.Memories.Count > CompanionAccess.MaximumContextRecords)
-                return new(StatusCodes.Status413PayloadTooLarge);
+            recordCount = snapshot.Candidates.Count + snapshot.Memories.Count;
+            if (recordCount > CompanionAccess.MaximumContextRecords)
+                return new(overflow);
             if (!CompanionAccess.AllowsContext(grant, scope.Key, snapshot.Candidates, snapshot.Memories))
                 return new(StatusCodes.Status403Forbidden);
 
-            scopeExists = snapshot.Candidates.Count + snapshot.Memories.Count > 0;
+            scopeExists = recordCount > 0;
             memories = snapshot.Matches;
         }
         else
@@ -90,8 +156,9 @@ public sealed class ProjectContextReader(
             await Task.WhenAll(candidatesTask, memoriesTask);
             candidates = await candidatesTask;
             memories = await memoriesTask;
-            if (grant is not null && candidates.Count + memories.Count > CompanionAccess.MaximumContextRecords)
-                return new(StatusCodes.Status413PayloadTooLarge);
+            recordCount = candidates.Count + memories.Count;
+            if (grant is not null && recordCount > CompanionAccess.MaximumContextRecords)
+                return new(overflow);
             if (grant is not null && !CompanionAccess.AllowsContext(grant, scope.Key, candidates, memories))
                 return new(StatusCodes.Status403Forbidden);
         }
@@ -102,9 +169,9 @@ public sealed class ProjectContextReader(
                 .ThenBy(memory => memory.Id, StringComparer.Ordinal).ToArray();
         }
 
-        var context = composer.Compose(scope.Key, candidates, memories, limit, filtered);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(context, jsonOptions.Value.SerializerOptions);
-        if (grant is not null && bytes.Length > CompanionAccess.MaximumContextBytes)
+        var context = composer.Compose(scope.Key, candidates, memories, remaining, filtered);
+        var bytes = expanded ? null : JsonSerializer.SerializeToUtf8Bytes(context, jsonOptions.Value.SerializerOptions);
+        if (grant is not null && bytes?.Length > CompanionAccess.MaximumContextBytes)
             return new(StatusCodes.Status413PayloadTooLarge);
 
         var abstention = RetrievalAbstention.None;
@@ -121,6 +188,7 @@ public sealed class ProjectContextReader(
 
         return new(StatusCodes.Status200OK, context, bytes)
         {
+            RecordCount = recordCount,
             StartedAt = startedAt,
             Filtered = filtered,
             Abstention = abstention

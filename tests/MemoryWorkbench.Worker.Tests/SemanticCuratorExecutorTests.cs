@@ -82,15 +82,13 @@ public sealed class CliSemanticCuratorAdvisorTests
     }
 
     [Fact]
-    public async Task Copilot_runs_without_tools_and_parses_assessments_from_silent_stdout()
+    public async Task Copilot_runs_without_tools_and_parses_assessments_from_jsonl()
     {
         if (!OperatingSystem.IsLinux())
             return;
 
         using var fixture = new CopilotFixture("""
-            printf '%s\n' '```json'
-            printf '%s\n' '{"assessments":[{"pendingMemoryId":"p1","relation":"Contradicts","targetMemoryId":"a1","rationale":"Different fact"},{"pendingMemoryId":"out-of-scope","relation":"Distinct","targetMemoryId":null,"rationale":"Ignore"}]}'
-            printf '%s\n' '```'
+            printf '%s\n' '{"type":"assistant.message","data":{"content":"```json\n{\"assessments\":[{\"pendingMemoryId\":\"p1\",\"relation\":\"Contradicts\",\"targetMemoryId\":\"a1\",\"rationale\":\"Different fact\"},{\"pendingMemoryId\":\"out-of-scope\",\"relation\":\"Distinct\",\"targetMemoryId\":null,\"rationale\":\"Ignore\"}]}\n```"}}'
             """);
 
         var advice = Assert.Single(await fixture.AdviseAsync());
@@ -99,8 +97,8 @@ public sealed class CliSemanticCuratorAdvisorTests
             advice);
         Assert.Equal(new[]
         {
-            "--available-tools=ask_user", "--no-ask-user", "--disable-builtin-mcps", "--no-custom-instructions",
-            "--no-auto-update", "--sync-session=off", "--log-level=none", "--silent", "--stream=off",
+            "--available-tools=ask_user", "--no-ask-user", "--no-bash-env", "--disable-builtin-mcps", "--no-custom-instructions",
+            "--no-auto-update", "--sync-session=off", "--log-level=none", "--silent", "--stream=off", "--output-format=json",
             "--model=stub-model"
         }, File.ReadAllLines(fixture.Arguments));
         var prompt = File.ReadAllText(fixture.Prompt);
@@ -118,7 +116,7 @@ public sealed class CliSemanticCuratorAdvisorTests
             return;
 
         using var fixture = new CopilotFixture("""
-            printf '%s' '{"assessments":[],"tagProposals":[{"memoryId":"p1","tags":[" Scope-Tag ","invalid slug"],"rationale":"Matches vocabulary"}]}'
+            printf '%s\n' '{"type":"assistant.message","data":{"content":"{\"assessments\":[],\"tagProposals\":[{\"memoryId\":\"p1\",\"tags\":[\" Scope-Tag \",\"invalid slug\"],\"rationale\":\"Matches vocabulary\"}]}"}}'
             """);
 
         var advice = await fixture.AdviseOnFirstObservationAsync();
@@ -472,6 +470,9 @@ public sealed partial class MemoryMaintenanceExecutorTests
             var executor = new MemoryMaintenanceExecutor(repository, planner, reader, metrics, backfillAdvisor);
             var run = await executor.RunAsync("tags-backfill", scope, MaintenanceRole.TagBackfill, 1, null, CancellationToken.None);
             Assert.Equal(0, run.ChangedItems);
+            Assert.Equal(3, run.Backfill!.ReceivedProposals);
+            Assert.Equal(1, run.Backfill.UsableProposals);
+            Assert.Contains("not applied", run.Backfill.Reason);
             var updated = (await repository.GetAsync(old.Id, CancellationToken.None))!;
             Assert.Equal(new[] { "winner" }, updated.Tags);
             Assert.Equal(MemoryLifecycle.Active, updated.Lifecycle);
@@ -490,11 +491,17 @@ public sealed partial class MemoryMaintenanceExecutorTests
             await Assert.ThrowsAsync<MemorySubmissionConflictException>(() =>
                 repository.SubmitAsync(tagged with { Tags = [] }, now, CancellationToken.None));
 
+            var skipped = await baseExecutor.RunAsync(
+                "tags-skipped", scope, MaintenanceRole.TagBackfill, 1, null, CancellationToken.None);
+            Assert.Equal(0, skipped.Backfill!.AttemptedBatches);
+            Assert.Equal("No curator attempt.", skipped.Backfill.Reason);
+
             var brokenBackfill = new MemoryMaintenanceExecutor(repository, planner, reader, metrics,
                 new StubTagAdvisor((_, _, _, _, _) => throw new InvalidOperationException("Provider unavailable")));
             var failedAdviceRun = await brokenBackfill.RunAsync(
                 "tags-fail-open", scope, MaintenanceRole.TagBackfill, 1, null, CancellationToken.None);
             Assert.Equal(0, failedAdviceRun.ChangedItems);
+            Assert.Equal(1, failedAdviceRun.Backfill!.ProviderFailures);
             Assert.Empty((await repository.GetAsync(newer.Id, CancellationToken.None))!.Tags);
         }
         finally
@@ -564,7 +571,7 @@ public sealed partial class MemoryMaintenanceExecutorTests
                         new(candidates[13].Id, ["zz-hidden"], "Outside run budget.", "test"),
                         new(hiddenTag.Id, ["zz-hidden"], "Already tagged.", "test")
                     }
-                    : [];
+                    : throw new InvalidOperationException("Second batch unavailable.");
                 return Task.FromResult(new SemanticCuratorAdvice([], proposals));
             });
 
@@ -585,6 +592,13 @@ public sealed partial class MemoryMaintenanceExecutorTests
             Assert.Equal(new SemanticCuratorTagFrequency("zz-hidden", 3), calls[1].Vocabulary[0]);
             Assert.Equal(calls[0].Vocabulary.Take(127), calls[1].Vocabulary.Skip(1));
             Assert.Equal(2, run.ChangedItems);
+            Assert.Equal(candidates.Length, run.EligibleItems);
+            Assert.Equal(candidates.Length - 1, run.ExaminedItems);
+            Assert.Equal(2, run.Backfill!.AttemptedBatches);
+            Assert.Equal(1, run.Backfill.ProviderFailures);
+            Assert.Equal(10, run.Backfill.ReceivedProposals);
+            Assert.Equal(2, run.Backfill.UsableProposals);
+            Assert.True(run.BudgetExhausted);
             foreach (var candidate in candidates.Take(2))
                 Assert.Equal(new[] { "zz-hidden" }, (await repository.GetAsync(candidate.Id, CancellationToken.None))!.Tags);
             foreach (var candidate in candidates.Skip(2))
@@ -677,6 +691,9 @@ public sealed partial class MemoryMaintenanceExecutorTests
                 var persistedRun = await repository.GetMaintenanceRunAsync(runId, CancellationToken.None);
                 Assert.NotNull(persistedRun);
                 Assert.Equal(chunkSize, persistedRun.ChangedItems);
+                Assert.True(persistedRun.Backfill!.DeadlineReached);
+                Assert.Equal(2, persistedRun.Backfill.AttemptedBatches);
+                Assert.False(persistedRun.BudgetExhausted);
             }
 
             Assert.Equal(2, calls.Count);

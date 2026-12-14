@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using MemoryWorkbench.Api;
+using MemoryWorkbench.Api.Jobs;
 using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
 using Microsoft.AspNetCore.Hosting;
@@ -288,6 +289,8 @@ public sealed partial class CompanionAccessTests
         using var http = app.CreateClient();
         await using var client = await ConnectMcp(http);
 
+        // This test curates manually and asserts the pending state and exactly one run.
+        await app.Services.GetRequiredService<DurableJobWorker>().StopAsync(CancellationToken.None);
         var submitOwner = await client.CallToolAsync(
             "submit_memory_observation",
             new Dictionary<string, object?>

@@ -26,10 +26,14 @@ public sealed record SemanticCuratorTagProposal(
 
 public sealed record SemanticCuratorTagFrequency(string Tag, int RecordCount);
 
+public enum CuratorResponse { Success, NotAttempted, ProviderFailure, InvalidOutput }
+
 public sealed record SemanticCuratorAdvice(
     IReadOnlyList<SemanticCuratorAssessment> Assessments,
     IReadOnlyList<SemanticCuratorTagProposal> TagProposals)
 {
+    public CuratorResponse Response { get; init; }
+    public int? ReceivedProposals { get; init; }
     public static SemanticCuratorAdvice Empty { get; } = new([], []);
 }
 
@@ -54,7 +58,7 @@ public interface ISemanticCuratorAdvisor
         CancellationToken cancellationToken = default) =>
         role == MaintenanceRole.Curator && activeRecords.Count > 0
             ? new(await AdviseAsync(scopeKey, candidates, activeRecords, cancellationToken), [])
-            : SemanticCuratorAdvice.Empty;
+            : SemanticCuratorAdvice.Empty with { Response = CuratorResponse.NotAttempted };
 }
 
 public sealed class NoOpSemanticCuratorAdvisor : ISemanticCuratorAdvisor
@@ -250,14 +254,21 @@ public static class SemanticCuratorProtocol
 
     public static IReadOnlyList<SemanticCuratorTagProposal> ParseTagProposals(
         string? rawText, IReadOnlySet<string> allowedIds, string advisorIdentity)
+        => ParseTagResponse(rawText, allowedIds, advisorIdentity, allowSurroundingText: true).TagProposals;
+
+    public static SemanticCuratorAdvice ParseTagResponse(
+        string? rawText, IReadOnlySet<string> allowedIds, string advisorIdentity, bool allowSurroundingText = false)
     {
         try
         {
-            using var doc = ParseDocument(rawText);
+            // Do not interpret a nested object in a malformed backfill response as valid empty advice.
+            using var doc = allowSurroundingText ? ParseDocument(rawText)
+                : JsonDocument.Parse(StripCodeFence(rawText?.Trim() ?? string.Empty),
+                    new JsonDocumentOptions { AllowDuplicateProperties = false });
             if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object
                 || !doc.RootElement.TryGetProperty("tagProposals", out var list)
                 || list.ValueKind != JsonValueKind.Array)
-                return [];
+                return SemanticCuratorAdvice.Empty with { Response = CuratorResponse.InvalidOutput };
 
             var seen = new HashSet<string>(StringComparer.Ordinal);
             var results = new List<SemanticCuratorTagProposal>();
@@ -277,11 +288,11 @@ public static class SemanticCuratorProtocol
                 if (normalized.Length > 0 && !string.IsNullOrWhiteSpace(rationale) && seen.Add(id))
                     results.Add(new(id, normalized, Truncate(rationale, MaximumRationaleChars), advisorIdentity));
             }
-            return results;
+            return new([], results) { ReceivedProposals = list.GetArrayLength() };
         }
         catch (JsonException)
         {
-            return [];
+            return SemanticCuratorAdvice.Empty with { Response = CuratorResponse.InvalidOutput };
         }
     }
 

@@ -14,6 +14,9 @@ public sealed record CompanionGrant(
     bool ReadOnlyMcp = false,
     string[]? OwnerScopes = null)
 {
+    internal IReadOnlyDictionary<string, string[]> InheritedProjects { get; init; }
+        = new Dictionary<string, string[]>(StringComparer.Ordinal);
+
     public bool AllowsScope(string exactScope) =>
         string.Equals(exactScope, Project, StringComparison.Ordinal)
         || OwnerScopes is { Length: > 0 } && OwnerScopes.Contains(exactScope, StringComparer.Ordinal);
@@ -303,7 +306,30 @@ public sealed class CompanionAccess
             sources,
             Convert.FromHexString(hash),
             readOnlyMcp,
-            ownerScopes.Length == 0 ? null : ownerScopes);
+            ownerScopes.Length == 0 ? null : ownerScopes)
+        {
+            InheritedProjects = ParseInheritedProjects(section, project!)
+        };
+    }
+
+    private static Dictionary<string, string[]> ParseInheritedProjects(IConfigurationSection grant, string primary)
+    {
+        var projects = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (var entry in ScopeHierarchy.Entries(grant.GetSection("InheritedProjects")))
+        {
+            var project = ScopeHierarchy.Project(entry.GetSection("Project"));
+            var sources = ScopeHierarchy.Entries(entry.GetSection("SourceIds")).Select(source =>
+            {
+                if (!ExactValue(source.Value) || source.GetChildren().Any())
+                    throw new InvalidOperationException("Inherited project source IDs must be exact.");
+                return source.Value!;
+            }).ToArray();
+            if (!string.IsNullOrEmpty(entry.Value) || entry.GetChildren().Count() != 2
+                || MemoryScope.Classify(primary) != MemoryScopeKind.Project || project == primary
+                || sources.Length == 0 || !projects.TryAdd(project, sources))
+                throw new InvalidOperationException("Inherited projects require distinct project keys and explicit source IDs.");
+        }
+        return projects;
     }
 
     private static bool ExactValue(string? value) => !string.IsNullOrWhiteSpace(value) && value == value.Trim();

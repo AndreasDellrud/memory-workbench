@@ -74,6 +74,10 @@ async function startApi(restricted) {
     ConnectionStrings__workbench: `Host=127.0.0.1;Port=${dbPort};Database=workbench;Username=postgres;Password=${password}`
   };
   if (providerScenario) Object.assign(config, {
+    SemanticCurator__Executables__agy: '/bin/true',
+    SemanticCurator__Executables__codex: '/bin/true',
+    Verifier__Executables__agy: '/bin/true',
+    Verifier__Executables__codex: '/bin/true',
     SemanticCurator__Provider: 'agy',
     Verifier__Provider: 'codex'
   });
@@ -314,15 +318,15 @@ async function testProviders() {
   await startApi(false);
   await startBrowser();
   await click('#open-providers');
-  await contains(`${curator} [data-next]`, 'agy · Provider default');
-  await contains(`${verifier} [data-next]`, 'codex · Provider default');
+  await contains(`${curator} [data-next]`, 'Antigravity · Provider default');
+  await contains(`${verifier} [data-next]`, 'Codex · Provider default');
   await contains(`${verifier} [data-context]`, '0 mapped project scopes');
   for (const form of [curator, verifier]) {
     await contains(`${form} [data-fallback]`, 'Off');
     await contains(`${form} [data-attempt]`, 'No attempts recorded');
     assert.equal(await evaluate(`document.querySelector('${form} select[name=fallbackModel]').disabled`), true);
     assert.equal(await evaluate(`document.querySelector('${form} button').disabled`), true);
-    assert.deepEqual(await evaluate(`Array.from(document.querySelector('${form} select[name=provider]').options, option => option.value)`), ['', 'agy', 'codex']);
+    assert.deepEqual(await evaluate(`Array.from(document.querySelector('${form} select[name=provider]').options, option => option.value)`), ['', 'copilot', 'agy', 'codex']);
   }
 
   await select(curator, 'provider', 'codex');
@@ -340,15 +344,15 @@ async function testProviders() {
   expectSelection(before.verifier, { provider: 'codex', model: null, fallbackProvider: null, fallbackModel: null });
 
   await click(`${curator} button`);
-  await contains(`${curator} [role=status]`, 'Effective on the next job');
-  await contains(`${curator} [data-next]`, 'codex · gpt-6.2-sol');
-  await contains(`${curator} [data-fallback]`, 'agy · Provider default');
-  await contains(`${verifier} [data-next]`, 'codex · Provider default');
+  await contains(`${curator} [role=status]`, 'Preferences saved');
+  await contains(`${curator} [data-next]`, 'Codex · gpt-6.2-sol');
+  await contains(`${curator} [data-fallback]`, 'Antigravity · Provider default');
+  await contains(`${verifier} [data-next]`, 'Codex · Provider default');
   assert.equal(await evaluate(`document.querySelector('${verifier} select[name=fallbackModel]').value`), verifierChoice.fallbackModel);
   await click(`${verifier} button`);
-  await contains(`${verifier} [role=status]`, 'Effective on the next job');
-  await contains(`${verifier} [data-next]`, 'agy · Provider default');
-  await contains(`${verifier} [data-fallback]`, 'codex · gpt-6.3-astra');
+  await contains(`${verifier} [role=status]`, 'Preferences saved');
+  await contains(`${verifier} [data-next]`, 'Antigravity · Provider default');
+  await contains(`${verifier} [data-fallback]`, 'Codex · gpt-6.3-astra');
 
   const missingToken = await fetch(base + '/api/operator/providers/curator', {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(verifierChoice)
@@ -371,8 +375,8 @@ async function testProviders() {
   await cdp('Page.navigate', { url: base });
   await until(() => evaluate("document.readyState === 'complete' && !document.querySelector('#provider-settings')?.open"), 'restarted Workbench page');
   await click('#open-providers');
-  await contains(`${curator} [data-next]`, 'codex · gpt-6.2-sol');
-  await contains(`${verifier} [data-fallback]`, 'codex · gpt-6.3-astra');
+  await contains(`${curator} [data-next]`, 'Codex · gpt-6.2-sol');
+  await contains(`${verifier} [data-fallback]`, 'Codex · gpt-6.3-astra');
 
   // Supply an attempt to the browser only. The operator and persistence checks above use the real API.
   await evaluate(`window.nativeFetch = window.fetch;
@@ -385,9 +389,9 @@ async function testProviders() {
       return Response.json(data);
     };`);
   await click('#refresh-providers');
-  await contains(`${curator} [data-attempt]`, 'agy · Provider default · Quota fallback used');
-  await contains(`${curator} [data-next]`, 'codex · gpt-6.2-sol');
-  await contains(`${verifier} [data-next]`, 'agy · Local model');
+  await contains(`${curator} [data-attempt]`, 'Antigravity · Provider default · Quota fallback used');
+  await contains(`${curator} [data-next]`, 'Codex · gpt-6.2-sol');
+  await contains(`${verifier} [data-next]`, 'Antigravity · Local model');
   assert.equal(await evaluate(`document.querySelector('${verifier} select[name=model]').selectedOptions[0].disabled`), true);
   await click('#provider-settings [data-close]');
   assert.equal(await evaluate("document.querySelector('#provider-fallback-indicator').hidden"), false);

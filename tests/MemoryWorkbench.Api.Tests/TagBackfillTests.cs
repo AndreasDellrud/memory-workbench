@@ -131,6 +131,122 @@ public sealed partial class CompanionAccessTests
         }
     }
 
+    [Fact]
+    public async Task Backfill_preserves_primary_failure_when_quota_fallback_cannot_start()
+    {
+        Action? exhaust = null;
+        var primary = new BackfillAdvisor([]);
+        var route = new ProviderRoute<ISemanticCuratorAdvisor>(quota =>
+        {
+            exhaust = quota;
+            return primary;
+        }, _ => NoOpSemanticCuratorAdvisor.Instance);
+        var result = await MemoryMaintenanceExecutor.RunCuratorBatchAsync(route, cli =>
+        {
+            if (cli == primary)
+                exhaust!();
+            return Task.FromResult(SemanticCuratorAdvice.Empty with
+            {
+                Response = cli == primary ? CuratorResponse.ProviderFailure : CuratorResponse.NotAttempted
+            });
+        }, default);
+        Assert.Same(NoOpSemanticCuratorAdvisor.Instance, route.Current);
+        Assert.Equal(CuratorResponse.ProviderFailure, result.Response);
+    }
+
+    [PostgreSqlFact]
+    public async Task Copilot_jsonl_backfill_persists_tags_and_distinguishes_zero_change_outcomes()
+    {
+        var connectionString = Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE")!;
+        await using var admin = new NpgsqlConnection(connectionString);
+        await admin.OpenAsync();
+        var database = $"mwb_jsonl_{Guid.NewGuid():N}";
+        await using (var create = new NpgsqlCommand($"CREATE DATABASE {database}", admin))
+            await create.ExecuteNonQueryAsync();
+
+        DirectoryInfo? launcher = null;
+        try
+        {
+            var isolated = new NpgsqlConnectionStringBuilder(connectionString) { Database = database }.ConnectionString;
+            var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "CuratorFixture.exe" : "CuratorFixture");
+            Assert.True(File.Exists(executable), executable);
+            if (!OperatingSystem.IsWindows())
+            {
+                // A user-local SDK is invisible to the isolated apphost. Pin only the fixture to the test runtime.
+                launcher = Directory.CreateTempSubdirectory("mwb-fixture-");
+                var runtime = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+                var root = Path.GetFullPath(Path.Combine(runtime, "../../.."));
+                var host = Path.Combine(root, "dotnet");
+                static string Quote(string value) => "'" + value.Replace("'", "'\\''") + "'";
+                var script = $"#!/bin/sh\nexec {Quote(host)} {Quote(executable + ".dll")} \"$@\"\n";
+                executable = Path.Combine(launcher.FullName, "fixture");
+                File.WriteAllText(executable, script);
+                File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
+            var advisor = new CliSemanticCuratorAdvisor(new SemanticCuratorOptions
+            {
+                Enabled = true, Provider = "copilot", AllowedProviders = "copilot", Executable = executable, TimeoutSeconds = 5
+            });
+            await using var app = new BackfillApp(isolated, advisor);
+            using var client = app.CreateClient();
+            var token = await GetOperatorTokenAsync(client);
+            var store = app.Services.GetRequiredService<IDocumentStore>();
+            foreach (var scenario in new[] { "valid", "missing", "invalid", "truncated", "partial", "wrong-shape", "empty", "failure", "timeout", "rejected" })
+            {
+                var scope = $"Fixture/{scenario}";
+                var records = Enumerable.Range(0, 3)
+                    .Select(i => Observation(scope, $"{scenario}-{i}", DateTimeOffset.UnixEpoch.AddSeconds(i))
+                        with { Text = $"Ångström 界 {i}" }).ToArray();
+                await using (var seed = store.LightweightSession())
+                {
+                    seed.Insert(records);
+                    await seed.SaveChangesAsync();
+                }
+
+                using var accepted = await PostScopeChangeAsync(client, "/api/memory/tag-backfill", new { scope, maxItems = 3 }, token);
+                Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+                var runId = (await accepted.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("runId").GetString()!;
+                var run = await WaitForRunAsync(client, scope, runId);
+                var stats = Assert.IsType<BackfillDiagnostics>(run.Backfill);
+                Assert.DoesNotContain("synthetic-secret", JsonSerializer.Serialize(run));
+                Assert.Equal(3, run.EligibleItems);
+                Assert.Equal(3, run.ExaminedItems);
+                Assert.False(run.BudgetExhausted);
+                Assert.Equal(1, stats.AttemptedBatches);
+                Assert.Equal(scenario is "failure" or "timeout" ? 1 : 0, stats.ProviderFailures);
+                Assert.Equal(scenario is "missing" or "invalid" or "truncated" or "partial" or "wrong-shape" ? 1 : 0, stats.InvalidOutputs);
+                Assert.Equal(scenario == "empty" ? 1 : 0, stats.EmptyResponses);
+                Assert.Equal(scenario is "valid" or "rejected" ? 3 : 0, stats.ReceivedProposals);
+                Assert.Equal(scenario == "valid" ? 3 : 0, stats.UsableProposals);
+                Assert.Equal(stats.UsableProposals, run.ChangedItems);
+                Assert.Equal(scenario switch
+                {
+                    "valid" => null,
+                    "failure" or "timeout" => "Curator provider failed.",
+                    "empty" => "Curator returned empty advice.",
+                    "rejected" => "Proposals were rejected.",
+                    _ => "Missing or invalid curator output."
+                }, stats.Reason);
+                for (var i = 0; i < records.Length; i++)
+                {
+                    var stored = await ReadAsync<AgentMemoryRecord>(client, $"/api/memory/{records[i].Id}");
+                    Assert.Equal(scenario == "valid" ? new[] { $"fixture-{i}" } : [], stored.Tags);
+                    if (scenario == "valid")
+                    {
+                        var history = await ReadAsync<MemoryHistoryEntry[]>(client, $"/api/memory/{stored.Id}/history");
+                        Assert.Contains("Ångström 界", Assert.Single(history).Reason);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            launcher?.Delete(recursive: true);
+            await using var drop = new NpgsqlCommand($"DROP DATABASE {database} WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
     private static AgentMemoryRecord Observation(string scope, string id, DateTimeOffset submittedAt) =>
         AgentMemoryFactory.Create(new AgentMemorySubmission
         {

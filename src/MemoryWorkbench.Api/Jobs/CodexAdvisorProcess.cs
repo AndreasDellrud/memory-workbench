@@ -12,6 +12,25 @@ internal static class CodexAdvisorProcess
         provider == "codex" && !string.IsNullOrEmpty(authFile) && string.IsNullOrWhiteSpace(model)
             ? SubscriptionDefault : model;
 
+    internal static bool SubscriptionAvailable(string executable, string? authFile)
+    {
+        if (string.IsNullOrEmpty(authFile))
+            return true;
+        try
+        {
+            if (!OperatingSystem.IsLinux() || executable != "/usr/bin/codex"
+                || !Path.IsPathFullyQualified(authFile) || Path.GetFileName(authFile) != "auth.json"
+                || !File.Exists(authFile) || File.ResolveLinkTarget(authFile, false) is not null
+                || File.GetUnixFileMode(authFile) is not (UnixFileMode.UserRead or OwnerReadWrite))
+                return false;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     internal static void Configure(ProcessStartInfo info, string? model, string? authFile)
     {
         void Add(params string[] args)
@@ -20,16 +39,12 @@ internal static class CodexAdvisorProcess
                 info.ArgumentList.Add(argument);
         }
 
-        info.Environment.Clear();
-        info.Environment["PATH"] = "/usr/bin:/bin";
+        ProviderRuntime.ResetEnvironment(info);
         var home = info.WorkingDirectory;
         if (!string.IsNullOrEmpty(authFile))
         {
             // Only the system CLI may receive a subscription mount. Never fall back to the host home.
-            if (!OperatingSystem.IsLinux() || info.FileName != "/usr/bin/codex"
-                || !Path.IsPathFullyQualified(authFile) || Path.GetFileName(authFile) != "auth.json"
-                || !File.Exists(authFile) || File.ResolveLinkTarget(authFile, false) is not null
-                || File.GetUnixFileMode(authFile) is not (UnixFileMode.UserRead or OwnerReadWrite))
+            if (!SubscriptionAvailable(info.FileName, authFile))
                 throw new InvalidOperationException("Unavailable Codex subscription configuration.");
 
             // Bundled and remote model metadata can enable code mode and subagents even when

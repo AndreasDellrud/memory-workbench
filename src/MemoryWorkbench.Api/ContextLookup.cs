@@ -9,7 +9,7 @@ internal static class ContextLookup
 {
     private static readonly HashSet<string> Parameters = new(StringComparer.OrdinalIgnoreCase)
     {
-        "project", "scope", "query", "limit", "tag", "tags"
+        "project", "scope", "query", "limit", "tag", "tags", "includeAncestors"
     };
 
     internal static bool HasValidQueryKeys(IQueryCollection parameters) =>
@@ -30,8 +30,10 @@ internal static class ContextLookup
     }
 
     internal static bool TryParseHttp(
-        IQueryCollection parameters, out string? scope, out string? query, out int? limit, out string? error)
+        IQueryCollection parameters, out string? scope, out string? query, out int? limit,
+        out bool includeAncestors, out string? error)
     {
+        includeAncestors = false;
         scope = null;
         query = null;
         limit = null;
@@ -40,6 +42,16 @@ internal static class ContextLookup
         {
             error = "Supply exactly one 'project' or 'scope' and only recognized context query parameters.";
             return false;
+        }
+
+        if (parameters.TryGetValue("includeAncestors", out var flag))
+        {
+            if (flag[0] is not ("true" or "false"))
+            {
+                error = "includeAncestors must be true or false.";
+                return false;
+            }
+            includeAncestors = flag[0] == "true";
         }
 
         scope = parameters.TryGetValue("project", out var project) ? project[0] : parameters["scope"][0];

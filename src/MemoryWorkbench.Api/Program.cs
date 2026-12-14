@@ -33,6 +33,7 @@ builder.Services.AddScoped<ProjectContextReader>();
 builder.Services.AddSingleton<RetrievalStatisticsWorker>();
 builder.Services.AddHostedService(services => services.GetRequiredService<RetrievalStatisticsWorker>());
 builder.Services.AddSingleton(companionAccess);
+var hierarchy = new ScopeHierarchy(builder.Configuration);
 builder.Services.AddHttpContextAccessor();
 var mcp = builder.Services.AddMcpServer()
     .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless);
@@ -102,12 +103,12 @@ else
 }
 
 app.MapGet("/api/dashboard", async (
-    WorkbenchRepository repository, ProviderSettings settings, CancellationToken cancellationToken) =>
+    HttpContext context, WorkbenchRepository repository, ProviderSettings settings, CancellationToken cancellationToken) =>
     Results.Ok(new
     {
         sources = (await repository.GetIngestionsAsync(cancellationToken)).Select(DescribeIngestion),
-        semanticCurator = await settings.DescribeAsync("curator", cancellationToken),
-        verifier = await settings.DescribeAsync("verifier", cancellationToken)
+        semanticCurator = await settings.DescribeAsync("curator", cancellationToken, context.Request.Headers["X-Provider-Picker"] == "open"),
+        verifier = await settings.DescribeAsync("verifier", cancellationToken, context.Request.Headers["X-Provider-Picker"] == "open")
     }));
 
 app.MapPut("/api/operator/providers/{role}", async (
@@ -145,13 +146,14 @@ app.MapGet("/api/context", async (
     ProjectContextReader reader,
     CancellationToken cancellationToken) =>
 {
-    if (!ContextLookup.TryParseHttp(httpContext.Request.Query, out var rawScope, out var query, out var limit, out var queryError))
+    if (!ContextLookup.TryParseHttp(httpContext.Request.Query, out var rawScope, out var query, out var limit,
+        out var includeAncestors, out var queryError))
     {
         return Results.BadRequest(new { error = queryError });
     }
 
-    var result = await reader.ReadAsync(rawScope, null, CompanionAccess.Grant(httpContext), cancellationToken,
-        query, limit, ContextLookup.ReadTags(httpContext.Request.Query));
+    var result = await reader.ReadHttpAsync(rawScope, CompanionAccess.Grant(httpContext), cancellationToken,
+        query, limit, ContextLookup.ReadTags(httpContext.Request.Query), includeAncestors ? hierarchy : null);
     if (result.Context is not null)
         reader.RecordSuccess(result, RetrievalChannel.Rest);
     return result.StatusCode switch

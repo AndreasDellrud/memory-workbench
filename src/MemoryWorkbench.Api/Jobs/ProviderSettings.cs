@@ -56,160 +56,197 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
 {
     private readonly ConcurrentDictionary<string, ProviderAttempt> attempts = new();
 
-    // Public model IDs only. Never infer choices from a local CLI profile or expose an arbitrary configured model.
-    private static readonly Dictionary<string, string[]> Models = new()
-    {
-        ["codex"] = ["gpt-6.3-astra", CodexAdvisorProcess.SubscriptionDefault, "gpt-6.1-sol"],
-        ["agy"] = ["gemini-3.1-pro", "gemini-3-flash"],
-        ["copilot"] = ["gpt-5.4", "claude-sonnet-4.6"]
-    };
+    private static readonly string[] Supported = ["copilot", "agy", "codex"];
+    internal Func<string, string> DefaultExecutable { get; init; } = ProviderRuntime.DefaultExecutable;
+    internal Func<string, CancellationToken, Task<ModelCatalog>>? Discover { get; init; }
 
-    private IReadOnlyList<string> Allowed(string role) => role == "curator"
-        ? CliSemanticCuratorAdvisor.ReadOptions(configuration).GetStatus().AllowedProviders
+    private sealed record Runtime(string Id, string Executable, ModelCatalog Catalog)
+    {
+        public bool Available => Catalog.Unavailable is null;
+        public bool Listed(string? model) => model is null || Catalog.Models.Contains(model);
+        public bool Accepts(string? model) => Available && Listed(model);
+    }
+
+    private sealed record Selection(ProviderPreference Choice, bool Saved, Dictionary<string, Runtime> Providers)
+    {
+        public Runtime? Primary => Providers.GetValueOrDefault(Choice.Provider);
+        public Runtime? Alternate => Providers.GetValueOrDefault(Choice.FallbackProvider ?? "");
+        // Existing local models for providers without discovery remain service-only.
+        public bool Valid => Primary is { Available: true } runtime
+            && (!Saved && runtime.Id != "copilot" || runtime.Listed(Choice.Model));
+        public bool ValidFallback => Choice.FallbackProvider is null ? Choice.FallbackModel is null
+            : Choice.FallbackProvider != Choice.Provider && Alternate?.Accepts(Choice.FallbackModel) == true;
+    }
+
+    private static string Section(string role) => role == "curator" ? "SemanticCurator" : "Verifier";
+
+    private string[] Allowed(string role) => role == "curator"
+        ? ProviderPolicy.ReadAllowed(configuration.GetSection("SemanticCurator"), SemanticCuratorOptions.DefaultAllowedProviders)
         : CliRepositoryVerificationAdvisor.AllowedProviders(configuration.GetSection("Verifier"));
 
-    private static bool Valid(ProviderPreference value, IReadOnlyList<string> allowed)
+    private async Task<Runtime> ResolveAsync(string role, string provider, CancellationToken token, bool discover = true)
     {
-        bool Permitted(string provider, string? model) =>
-            allowed.Contains(provider) && (model is null || Models[provider].Contains(model));
+        token.ThrowIfCancellationRequested();
+        var section = configuration.GetSection(Section(role));
+        var original = section["Provider"] ?? (role == "curator" ? "agy" : "");
+        var path = section["Executable"]?.Trim();
+        if (!original.Trim().Equals(provider, StringComparison.OrdinalIgnoreCase)
+            || path is null || role == "curator" && path.Length == 0)
+            path = section[$"Executables:{provider}"]?.Trim() ?? DefaultExecutable(provider);
 
-        return Permitted(value.Provider, value.Model)
-            && (value.FallbackProvider is null ? value.FallbackModel is null
-                : value.FallbackProvider != value.Provider && Permitted(value.FallbackProvider, value.FallbackModel));
+        if (!ProviderRuntime.Installed(path))
+            return new(provider, path, new([], "", $"Not installed or invalid executable. Check {Section(role)}:Executable or {Section(role)}:Executables:{provider}."));
+        if (provider == "copilot")
+        {
+            if (!discover)
+                return new(provider, path, ModelCatalog.Deferred);
+            var publicIds = section["CopilotPublicModels"]?.Split(',', StringSplitOptions.TrimEntries);
+            var catalog = Discover is null ? await CopilotDiscovery.DiscoverAsync(path, token, publicIds) : await Discover(path, token);
+            return new(provider, path, catalog);
+        }
+
+        if (provider == "codex" && !string.IsNullOrEmpty(section["CodexAuthFile"])
+            && (!CodexAdvisorProcess.SubscriptionAvailable(path, section["CodexAuthFile"]) || !ProviderRuntime.Installed("/usr/bin/bwrap")))
+            return new(provider, path, new([], "", $"Subscription unavailable. Check {Section(role)}:CodexAuthFile."));
+
+        string[] models = provider == "codex"
+            ? ["gpt-6.3-astra", CodexAdvisorProcess.SubscriptionDefault, "gpt-6.1-sol"]
+            : ["gemini-3.1-pro", "gemini-3-flash"];
+        return new(provider, path, new(models, "Discovery unsupported. Model list and sign-in unverified."));
     }
 
     internal async Task<bool> SaveAsync(string role, ProviderRequest request, CancellationToken token)
     {
-        var value = new ProviderPreference(role, request.Provider, request.Model, request.FallbackProvider, request.FallbackModel);
-        if (!Valid(value, Allowed(role)))
+        var allowed = Allowed(role);
+        if (!allowed.Contains(request.Provider) || request.Provider == request.FallbackProvider
+            || (request.FallbackProvider is null ? request.FallbackModel is not null : !allowed.Contains(request.FallbackProvider)))
+            return false;
+
+        if (!(await ResolveAsync(role, request.Provider, token)).Accepts(request.Model)
+            || request.FallbackProvider is { } other && !(await ResolveAsync(role, other, token)).Accepts(request.FallbackModel))
             return false;
 
         await using var session = store.LightweightSession();
-        session.Store(value);
+        session.Store(new ProviderPreference(role, request.Provider, request.Model, request.FallbackProvider, request.FallbackModel));
         await session.SaveChangesAsync(token);
         return true;
     }
 
-    private async Task<ProviderPreference> LoadAsync(string role, CancellationToken token)
+    private async Task<Selection> LoadAsync(string role, bool dashboard, CancellationToken token, bool discover = true)
     {
         await using var session = store.QuerySession();
         var saved = await session.LoadAsync<ProviderPreference>(role, token);
-        if (saved is not null)
-        {
-            var allowed = Allowed(role);
-            if (Valid(saved, allowed))
-                return saved;
-
-            // Revoking the alternate must never redirect the primary to a different provider.
-            var primary = saved with { FallbackProvider = null, FallbackModel = null };
-            return Valid(primary, allowed) ? primary : new(role, "", null, null, null);
-        }
-
-        var section = configuration.GetSection(role == "curator" ? "SemanticCurator" : "Verifier");
+        var section = configuration.GetSection(Section(role));
         var provider = section["Provider"] ?? (role == "curator" ? "agy" : "");
         var model = section["Model"]?.Trim();
-        return new(role, provider.Trim().ToLowerInvariant(), string.IsNullOrEmpty(model) ? null : model, null, null);
+        var choice = saved ?? new(role, provider.Trim().ToLowerInvariant(), string.IsNullOrEmpty(model) ? null : model, null, null);
+        var providers = new Dictionary<string, Runtime>();
+        foreach (var id in Allowed(role))
+            if (dashboard || id == choice.Provider || id == choice.FallbackProvider)
+                providers[id] = await ResolveAsync(role, id, token, discover);
+        return new(choice, saved is not null, providers);
     }
 
-    // The legacy executable override belongs exclusively to its configured provider.
-    internal Func<string, string> DefaultExecutable { get; init; } = provider => $"/usr/bin/{provider}";
-
-    private string Executable(string role, string provider)
+    internal async Task<object> DescribeAsync(string role, CancellationToken token, bool pickerOpen = false)
     {
-        var section = configuration.GetSection(role == "curator" ? "SemanticCurator" : "Verifier");
-        var original = section["Provider"] ?? (role == "curator" ? "agy" : "");
-        var path = section["Executable"]?.Trim();
-        return original.Trim().Equals(provider, StringComparison.OrdinalIgnoreCase)
-            && path is not null && (role == "verifier" || path.Length > 0) ? path : DefaultExecutable(provider);
-    }
+        var section = Section(role);
+        var enabled = configuration.GetValue<bool>($"{section}:Enabled");
+        var selection = await LoadAsync(role, true, token, enabled || pickerOpen);
+        var choice = selection.Choice;
+        var primary = selection.Primary;
+        var invalidPrimary = !selection.Valid && primary?.Catalog != ModelCatalog.Deferred;
+        var invalidFallback = !selection.ValidFallback && selection.Alternate?.Catalog != ModelCatalog.Deferred;
+        var modelHidden = choice.Model is not null && primary?.Listed(choice.Model) != true;
+        var fallbackModelHidden = choice.FallbackModel is not null && selection.Alternate?.Listed(choice.FallbackModel) != true;
+        var reasons = new List<string>();
+        if (!enabled)
+            reasons.Add($"Disabled by {section}:Enabled.");
+        if (invalidPrimary)
+            reasons.Add(primary is null
+                ? !Supported.Contains(choice.Provider) ? "Unknown or unset provider." : $"No valid provider selected. Provider is outside {section}:AllowedProviders."
+                : primary.Catalog.Unavailable ?? "Selected model unavailable. Choose a listed model or Provider default.");
+        if (invalidFallback)
+            reasons.Add("Fallback provider or model unavailable. Only a valid primary can run.");
+        var mapped = role == "verifier" ? RepositoryVerifier.MappedScopeCount(configuration) : (int?)null;
+        if (mapped == 0)
+            reasons.Add("No projects mapped in Verifier:ScopeRepositories.");
 
-    private SemanticCuratorOptions CuratorOptions(string provider, string? model) =>
-        CliSemanticCuratorAdvisor.ReadOptions(configuration) with
-        {
-            Provider = provider, Model = model, Executable = Executable("curator", provider)
-        };
-
-    private IConfigurationSection VerifierOptions(string provider, string? model) =>
-        new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-        {
-            ["Verifier:Provider"] = provider,
-            ["Verifier:CodexAuthFile"] = configuration["Verifier:CodexAuthFile"],
-            ["Verifier:Model"] = model,
-            ["Verifier:Executable"] = Executable("verifier", provider),
-            ["Verifier:AllowedProviders"] = string.Join(',', Allowed("verifier")),
-            ["Verifier:TimeoutSeconds"] = configuration["Verifier:TimeoutSeconds"]
-        }).Build().GetSection("Verifier");
-
-    private static bool Hidden(string provider, string? model) =>
-        model is not null && (!Models.TryGetValue(provider, out var models) || !models.Contains(model));
-
-    internal async Task<object> DescribeAsync(string role, CancellationToken token)
-    {
-        var choice = await LoadAsync(role, token);
-        var allowed = Allowed(role);
-        var curator = role == "curator" ? CuratorOptions(choice.Provider, choice.Model).GetStatus() : null;
-        var verifier = role == "verifier" ? new RepositoryVerifier(configuration).Status : null;
-        var cli = verifier is null ? null : new CliRepositoryVerificationAdvisor(VerifierOptions(choice.Provider, choice.Model));
-        var modelHidden = Hidden(choice.Provider, choice.Model);
         return new
         {
-            enabled = curator?.Enabled ?? verifier!.Enabled,
-            active = curator?.Active ?? (verifier!.Enabled && cli!.Available),
-            provider = curator?.Provider ?? cli?.Provider,
-            reason = choice.Provider.Length == 0
-                ? "No valid provider selected. Choose an allowed provider and model."
-                : curator?.Reason,
-            executableAvailable = curator is null ? cli!.Available : curator.Active && File.Exists(Executable(role, choice.Provider)),
-            mappedScopeCount = verifier?.MappedScopeCount,
-            allowedProviders = allowed,
-            models = allowed.ToDictionary(provider => provider, provider => Models[provider]),
+            enabled,
+            active = enabled && selection.Valid && mapped != 0,
+            provider = Supported.Contains(choice.Provider) ? choice.Provider : null,
+            reason = reasons.Count == 0 ? null : string.Join(' ', reasons),
+            stale = selection.Saved && (invalidPrimary || invalidFallback),
+            executableAvailable = primary is not null && ProviderRuntime.Installed(primary.Executable),
+            mappedScopeCount = mapped,
+            allowedProviders = selection.Providers.Keys,
+            providers = Supported.Select(id => selection.Providers.TryGetValue(id, out var runtime)
+                ? new { id, available = runtime.Available, reason = runtime.Catalog.Unavailable, discovery = runtime.Catalog.Discovery }
+                : new { id, available = false, reason = (string?)$"Outside {section}:AllowedProviders.", discovery = "" }),
+            models = selection.Providers.ToDictionary(entry => entry.Key, entry => entry.Value.Catalog.Models),
             model = modelHidden ? null : choice.Model,
             modelHidden,
-            choice.FallbackProvider,
-            choice.FallbackModel,
+            fallbackProvider = Supported.Contains(choice.FallbackProvider) ? choice.FallbackProvider : null,
+            fallbackModel = fallbackModelHidden ? null : choice.FallbackModel,
+            fallbackModelHidden,
             lastAttempt = attempts.GetValueOrDefault(role)
         };
     }
 
-    private ProviderRoute<T> Route<T>(ProviderPreference choice, Func<string, string?, Action, Action, T> create) where T : class
+    private ProviderRoute<T> Route<T>(Selection selection, Func<Runtime, string?, Action, Action, T> create) where T : class
     {
-        T Build(string provider, string? model, bool fallback, Action quota)
+        var choice = selection.Choice;
+        var authFile = configuration[$"{Section(choice.Id)}:CodexAuthFile"];
+        T Build(Runtime runtime, string? model, bool fallback, Action quota)
         {
-            var section = choice.Id == "curator" ? "SemanticCurator" : "Verifier";
-            model = CodexAdvisorProcess.EffectiveModel(provider, model, configuration[$"{section}:CodexAuthFile"]);
-            return create(provider, model, () =>
+            model = CodexAdvisorProcess.EffectiveModel(runtime.Id, model, authFile);
+            return create(runtime, model, () =>
             {
-                var hidden = Hidden(provider, model);
-                attempts[choice.Id] = new(provider, hidden ? null : model, hidden, fallback, DateTimeOffset.UtcNow);
+                var hidden = !runtime.Listed(model);
+                attempts[choice.Id] = new(runtime.Id, hidden ? null : model, hidden, fallback, DateTimeOffset.UtcNow);
             }, quota);
         }
 
-        return new(quota => Build(choice.Provider, choice.Model, false, quota),
-            choice.FallbackProvider is { } other ? quota => Build(other, choice.FallbackModel, true, quota) : null);
+        return new(quota => Build(selection.Primary!, choice.Model, false, quota),
+            selection.ValidFallback && selection.Alternate is { } other
+                ? quota => Build(other, choice.FallbackModel, true, quota) : null);
     }
 
     internal async Task<ProviderRoute<ISemanticCuratorAdvisor>?> CuratorAsync(CancellationToken token)
     {
-        var choice = await LoadAsync("curator", token);
-        if (!CuratorOptions(choice.Provider, choice.Model).GetStatus().Active)
+        var options = CliSemanticCuratorAdvisor.ReadOptions(configuration);
+        if (!options.Enabled)
             return null;
-        return Route<ISemanticCuratorAdvisor>(choice, (provider, model, attempt, quota) =>
-            new CliSemanticCuratorAdvisor(CuratorOptions(provider, model), logger)
+        var selection = await LoadAsync("curator", false, token);
+        if (!selection.Valid)
+            return null;
+        return Route<ISemanticCuratorAdvisor>(selection, (runtime, model, attempt, quota) =>
+            new CliSemanticCuratorAdvisor(options with
             {
-                OnAttempt = attempt, OnQuota = quota
-            });
+                Provider = runtime.Id, Model = model, Executable = runtime.Executable
+            }, logger) { OnAttempt = attempt, OnQuota = quota });
     }
 
     internal async Task<RepositoryVerifier> VerifierAsync(CancellationToken token)
     {
-        var choice = await LoadAsync("verifier", token);
+        var selection = configuration.GetValue<bool>("Verifier:Enabled") ? await LoadAsync("verifier", false, token) : null;
+        var auth = configuration["Verifier:CodexAuthFile"];
+        var timeout = configuration["Verifier:TimeoutSeconds"];
         return new RepositoryVerifier(configuration)
         {
-            Route = Route(choice, (provider, model, attempt, quota) =>
-                new CliRepositoryVerificationAdvisor(VerifierOptions(provider, model))
+            // An invalid preference must not fall through to the configured advisor.
+            UseConfiguredAdvisor = false,
+            Route = selection is not { Valid: true } ? null : Route(selection, (runtime, model, attempt, quota) =>
+                new CliRepositoryVerificationAdvisor(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
                 {
-                    OnAttempt = attempt, OnQuota = quota
-                })
+                    ["Verifier:Provider"] = runtime.Id,
+                    ["Verifier:CodexAuthFile"] = auth,
+                    ["Verifier:Model"] = model,
+                    ["Verifier:Executable"] = runtime.Executable,
+                    ["Verifier:AllowedProviders"] = string.Join(',', selection.Providers.Keys),
+                    ["Verifier:TimeoutSeconds"] = timeout
+                }).Build().GetSection("Verifier")) { OnAttempt = attempt, OnQuota = quota })
         };
     }
 }

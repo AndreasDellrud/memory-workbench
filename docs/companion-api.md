@@ -179,9 +179,9 @@ must match the grant's caller and an exact scope approved by the grant, and its 
 `SourceId` must be in the grant. Submission references and stored memory references are
 authorized recursively under the same grant **and the same exact scope** — even when a
 grant approves both a project scope and an owner/personal scope, records and references
-never cross between scopes. Context retrieval is denied as a whole if any returned
-candidate or memory, including its required references, falls outside the requested scope
-or the grant.
+never cross between scopes. Each exact context is denied as a whole if any candidate,
+memory or required reference falls outside that scope or its grant. For an
+[opt-in ancestor read](#opt-in-ancestor-context), denial stops traversal.
 
 Duplicate JSON properties are rejected. A submission request body is limited
 to 64 KiB. Unexpected failures in restricted mode return a generic error
@@ -337,7 +337,7 @@ preserve the original rationale and provenance after correction. These entries
 are never current and must never be used as a basis to avoid abstaining when
 current context is absent. An expired superseded claim remains superseded; it
 is not relabeled stale. The query must contain only one `project` or `scope` parameter.
-No fuzzy or cross-scope lookup is performed.
+The default read is exact. Only the explicit HTTP option below follows configured project links.
 
 Optional `query` accepts 1–200 printable characters and ranks matching memories within the exact scope, with a case-insensitive substring fallback for identifiers. Optional `limit` accepts 1–50. Filter using 1–5 `tag` values, either repeated (`?project=example&tag=aspire&tag=network`) or comma-separated; all requested tags must match. Tags are trimmed, lowercased and deduplicated, and normalized values must match `^[a-z0-9][a-z0-9._-]{0,31}$`. Query or tags returns matching memories only; limit alone preserves candidate findings. With a limit but no query, memories are ordered newest first. Abstention on a focused request means no matching current memory, not necessarily an empty scope. `totalAvailableCount` counts eligible matching memories across buckets and `truncated` indicates that the limit omitted memories.
 
@@ -345,6 +345,57 @@ The restricted query reads at most 101 candidates and 101 memories before
 checking the combined count. This scope-wide count cap and source/reference authorization are applied before query, tag, or limit filters, so filtering cannot bypass them. If that count exceeds 100, it returns a bodyless
 `413 Content Too Large`. It also returns bodyless `413` if the serialized UTF-8
 JSON response exceeds 256 KiB. The API does not paginate this response. The optional memory limit can truncate the returned memories.
+
+#### Opt-in ancestor context
+
+Set `ScopeHierarchy` at startup. For example, the following configuration
+fragment links two synthetic projects.
+
+```json
+{
+  "ScopeHierarchy": [
+    { "Child": "Orchard", "Parent": "Shared tools" }
+  ]
+}
+```
+
+Each child has at most one parent. Keys are exact, case-sensitive project
+names without surrounding whitespace. Owner and personal scopes stay separate.
+Startup rejects duplicate children, self-links, cycles and chains longer than
+eight ancestors. Names, paths, Git remotes and local project mappings never
+create links. Restart after configuration changes.
+
+In restricted mode, add the following property to the existing grant for
+`Orchard`. Every reachable ancestor needs its own entry and source list.
+The primary grant still controls the child. These additional permissions
+apply only to inherited HTTP context and confer no direct read or write access.
+
+```json
+{
+  "InheritedProjects": [
+    { "Project": "Shared tools", "SourceIds": ["synthetic-tools"] }
+  ]
+}
+```
+
+Request `GET /api/context?project=Orchard&includeAncestors=true`. The response
+has a `local` exact context and an `inherited` array of exact contexts, nearest
+parent first. Each includes its own `project`, counts, abstention and history.
+Records retain their original project, evidence and provenance. Filters and
+ranking apply within each scope. The memory limit is shared, starting with
+local matches. Omitting the flag or passing `false` preserves the original
+response. Duplicate flags and values other than lowercase `true` or `false`
+return 400. MCP, submissions, corrections and maintenance stay exact.
+
+A restricted expanded read checks all candidate and memory sources and
+same-scope references independently at each hop, even for filtered requests.
+A missing permission, failed check or scope too large to authorize (over 100
+records) denies that scope. A denied child returns bodyless 403. A denied
+ancestor ends traversal silently, excluding it and everything above it.
+An empty authorized scope can be traversed. More than 100 records combined
+across authorized scopes before filtering, or a final response over 256 KiB,
+returns bodyless 413. Standalone development has no companion access controls
+or companion size caps.
 
 ### `POST /api/memory/submissions`
 
@@ -394,7 +445,7 @@ loopback. The request connection's remote-loopback check is not server
 authentication, TLS, or protection from an unrestricted process running under
 the same user ID. Do not run an unprotected API instance against the same
 database alongside a restricted instance. Do not copy keys between agents or
-perform private grant enrollment as part of consumer integration. The count
+perform private grant enrollment as part of consumer integration. The default exact read’s count
 limit `413` is evaluated before source authorization and can disclose coarse
 project occupancy (more than 100 records) versus `403`, though it returns no
 records or provenance text. The integrator accepts this only for the

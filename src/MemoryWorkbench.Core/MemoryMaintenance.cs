@@ -16,6 +16,7 @@ public sealed record MemoryMaintenanceCommand(
     string? TargetReportMemoryId = null,
     bool VerifyScope = false)
 {
+    public BackfillDiagnostics? Backfill { get; init; }
     public DateTimeOffset? AppliedAtUtc { get; init; }
     public IReadOnlyList<AgentMemoryRecord> VerificationCandidates { get; init; } = [];
     public int? EligibleVerificationItems { get; init; }
@@ -32,8 +33,43 @@ public sealed record MemoryMaintenancePlan(
     IReadOnlyList<MemoryRecordTransition> Transitions,
     IReadOnlyList<MemoryVerificationAssessment> Assessments);
 
+public sealed record BackfillDiagnostics
+{
+    public int AttemptedBatches { get; init; }
+    public int ProviderFailures { get; init; }
+    public int InvalidOutputs { get; init; }
+    public int EmptyResponses { get; init; }
+    public int ReceivedProposals { get; init; }
+    public int UsableProposals { get; init; }
+    public bool DeadlineReached { get; init; }
+    public string? Reason { get; init; }
+
+    internal string? Explain(int eligible, int changed)
+    {
+        var reasons = new List<string>();
+        if (eligible == 0)
+            reasons.Add("No eligible observations remain.");
+        else if (AttemptedBatches == 0)
+            reasons.Add("No curator attempt.");
+        if (ProviderFailures > 0)
+            reasons.Add("Curator provider failed.");
+        if (InvalidOutputs > 0)
+            reasons.Add("Missing or invalid curator output.");
+        if (EmptyResponses > 0)
+            reasons.Add("Curator returned empty advice.");
+        if (ReceivedProposals > UsableProposals)
+            reasons.Add("Proposals were rejected.");
+        if (UsableProposals > changed)
+            reasons.Add("Usable proposals were not applied.");
+        if (DeadlineReached)
+            reasons.Add("Curator time limit reached.");
+        return reasons.Count == 0 ? null : string.Join(" ", reasons);
+    }
+}
+
 public sealed record MemoryMaintenanceRun
 {
+    public BackfillDiagnostics? Backfill { get; init; }
     public required string Id { get; init; }
     public required string Project { get; init; }
     public MemoryScopeKind ScopeKind => MemoryScope.Classify(Project);
@@ -239,7 +275,14 @@ public sealed class MemoryMaintenancePlanner
                 transitions.Add(transition);
         }
 
-        return BuildPlan(command, eligible.Length, transitions, []);
+        var diagnostics = command.Backfill ?? new BackfillDiagnostics
+        {
+            ReceivedProposals = tagProposals.Count,
+            UsableProposals = tagProposals.Count
+        };
+        var plan = BuildPlan(command, eligible.Length, transitions, []);
+        var summary = diagnostics with { Reason = diagnostics.Explain(eligible.Length, transitions.Count) };
+        return plan with { Run = plan.Run with { Backfill = summary } };
     }
 
     private static Dictionary<string, SemanticCuratorTagProposal> IndexTagProposals(
