@@ -6,6 +6,15 @@ namespace MemoryWorkbench.Api.Tests;
 
 public sealed class CodexAdvisorProcessTests
 {
+    [Theory]
+    [InlineData("codex", null, "auth.json", true, "gpt-6-luna")]
+    [InlineData("codex", null, "auth.json", false, "gpt-6.2-sol")]
+    [InlineData("codex", "pinned", "auth.json", true, "pinned")]
+    [InlineData("codex", null, null, true, null)]
+    [InlineData("claude", null, "auth.json", true, null)]
+    public void SubscriptionDefaultDependsOnWorkload(string provider, string? model, string? auth, bool tags, string? expected) =>
+        Assert.Equal(expected, CodexAdvisorProcess.EffectiveModel(provider, model, auth, tags));
+
     [Fact]
     public void IsolatesCodexAndSkipsRepoCheckWithoutRecordingTrust()
     {

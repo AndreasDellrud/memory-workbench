@@ -32,13 +32,14 @@ async function exerciseProviders() {
   const unavailable = {
     ...disabled, enabled: true, active: true, executableAvailable: true,
     reason: 'The saved primary model is stale.', stale: true, modelHidden: true, fallbackModelHidden: false,
-    allowedProviders: ['copilot', 'agy', 'codex'],
+    allowedProviders: ['copilot', 'agy', 'codex', 'claude'],
     providers: [
       { id: 'copilot', available: true, reason: null, discovery: 'Discovered' },
+      { id: 'claude', available: true, reason: null, discovery: 'Operator-configured models and sign-in unverified.' },
       { id: 'agy', available: false, reason: 'Executable missing in settings.', discovery: 'Skipped' },
       { id: 'codex', available: false, reason: 'Model discovery failed.', discovery: 'Discovery timed out' }
     ],
-    models: { copilot: ['gpt-5.4'], agy: [], codex: [] },
+    models: { claude: ['sonnet'], copilot: ['gpt-5.4'], agy: [], codex: [] },
     provider: 'copilot', model: null, fallbackProvider: 'codex', fallbackModel: 'gpt-6.2-sol',
     lastAttempt: { provider: 'copilot', model: null, fallbackUsed: true }
   };
@@ -62,8 +63,8 @@ async function exerciseProviders() {
   for (const form of [curator, verifier]) {
     for (const name of ['provider', 'fallbackProvider']) {
       const options = [...control(form, name).options].slice(1);
-      check(options.map(option => option.value).join(',') === 'copilot,agy,codex', 'Missing provider options');
-      check(options.every((option, i) => option.text.startsWith(['GitHub Copilot', 'Antigravity', 'Codex'][i])),
+      check(options.map(option => option.value).join(',') === 'copilot,agy,codex,claude', 'Missing provider options');
+      check(options.every((option, i) => option.text.startsWith(['GitHub Copilot', 'Antigravity', 'Codex', 'Claude Code'][i])),
         'Missing provider labels');
     }
   }
@@ -79,6 +80,14 @@ async function exerciseProviders() {
   check(control(verifier, 'fallbackProvider').selectedOptions[0].disabled, 'Failed provider must remain selected and disabled');
   check(control(verifier, 'fallbackModel').value === 'gpt-6.2-sol', 'Unavailable public model was replaced');
   check(!document.querySelector('#provider-fallback-indicator').hidden, 'Fallback attempt indicator missing');
+
+  check([...control(curator, 'provider').options].find(option => option.value === 'claude').disabled,
+    'Claude should be disabled outside the curator allowlist');
+  change(verifier, 'fallbackProvider', 'claude');
+  check([...control(verifier, 'fallbackModel').options].map(option => option.value).join(',') === ',sonnet',
+    'Claude should offer provider default and the configured model');
+  change(verifier, 'provider', 'claude');
+  check(control(verifier, 'fallbackProvider').selectedOptions[0].disabled, 'Claude cannot fall back to itself');
 
   const save = curator.querySelector('button');
   change(curator, 'model', 'gemini-3.1-pro');

@@ -151,7 +151,7 @@ The operator action accepts project scopes only and skips owner corrections.
 
 Tier 2 is opt-in. Set `Verifier:Enabled` to true to send bounded excerpts and
 claim text to the configured CLI provider. Supported providers are `agy`, `codex`,
-and `copilot`. Include the selected provider in `Verifier:AllowedProviders`.
+`copilot`, and `claude`. Include the selected provider in `Verifier:AllowedProviders`.
 The process uses a temporary working directory. Supply the provider's service
 credentials through its environment. Optional settings include `Verifier:Model`,
 `Verifier:Executable` (absolute path), and `Verifier:TimeoutSeconds` (1–60).
@@ -268,12 +268,29 @@ Supply its authorized `COPILOT_GITHUB_TOKEN` through the service environment
 using your approved credential setup. The selected CLI receives a bounded prompt
 with excerpts from the current memory scope.
 
+For optional Claude Code on Linux, see [Claude Code setup and limitations](docs/claude-advisor.md).
+Both roles require explicit allowlisting. Opening the picker never contacts Claude.
+
 ## Choose maintenance providers
 
-Open **Providers** on the operator dashboard. Save **Semantic Curator**
-(including tag backfill) and **Tier 2 Verifier** independently. Choose **Provider
-default** to clear a previous model override. Subscription-backed Codex then uses
-`gpt-6.2-sol`. Other providers receive no model argument.
+Open **Providers** on the operator dashboard. Save **Semantic assessment**,
+**Tag generation and backfill**, and **Tier 2 Verifier** independently.
+The original saved curator preference remains the starting point for both
+curator tasks until each has its own save. Both use the same `SemanticCurator`
+service policy. Verification retains its own `Verifier` policy and saved choice.
+Explicit model choices take precedence over workload defaults.
+
+Mixed jobs request relations and tags separately under one advice deadline.
+Only the assessment advisor receives existing comparison records. The tagging
+advisor receives untagged candidates and the bounded scope vocabulary. If one
+route fails, valid advice from the other still goes through deterministic policy.
+Tag backfill uses only the tag route.
+
+Choose **Provider default** to clear a previous model override. For subscription-backed
+Codex, new tag generation and backfill selections use `gpt-6-luna` based on the
+[offline benchmark](experiments/curator-models/README.md). Semantic assessment,
+verification and inherited curator preferences retain `gpt-6.2-sol` when unpinned.
+Other providers and Codex without a subscription mount receive no model argument.
 
 The dashboard lists every supported provider for each role. Only allowed
 providers are checked. Copilot discovery uses the service's CLI executable and
@@ -292,8 +309,20 @@ No bundled CLI is downloaded. Discovery filters custom models, disabled policy
 entries and unrecognized identifiers. To expose additional **public** IDs, set
 `SemanticCurator__CopilotPublicModels` or `Verifier__CopilotPublicModels` to a
 comma-separated list. Only IDs also returned by that role's runtime qualify.
-Use public IDs only. Codex and Antigravity have unverified model lists and
-sign-in status. Their private service settings appear as **Local model**.
+Use public IDs only.
+
+Codex discovery uses the isolated app server, checks the active ChatGPT
+account without requesting a refresh and pages through visible models.
+Antigravity runs `agy models` with the same isolated service credentials as
+its advisor. Neither probe changes accounts or reads a developer home.
+Discovery accepts recognized public model IDs only. Native probes have a
+five-second deadline, a 2,097,152-character output budget and a
+512-model limit. Codex requests up to 16 pages of 20 entries each.
+An unsupported probe offers only **Provider default** for new selections.
+Unlisted saved models stay stored and hidden, and require renewed discovery
+or an explicit replacement. Private native models supplied through service
+configuration remain **Local model**. A catalog entry does not guarantee
+a successful inference request.
 
 Each save replaces just that role's preference in the local Workbench PostgreSQL
 database. The worker reads it at the start of the next maintenance run, with no
@@ -306,7 +335,7 @@ or when that override is absent, use absolute per-provider paths such as
 Defaults are `/usr/bin/<provider>` on Linux and native `.exe` files on the
 Windows service PATH. Windows also needs `git.exe` on that PATH for repository
 verification. Use trusted absolute directories. Shell shims are unsupported.
-Antigravity runs in a disposable home for both roles. Supply approved service
+Antigravity runs in a disposable home for all tasks. Supply approved service
 credentials through AGY_ADC_AUTH, GOOGLE_APPLICATION_CREDENTIALS, GOOGLE_API_KEY
 or GEMINI_API_KEY. Interactive home-directory credentials are unavailable.
 Saving a disabled role prepares its next selection without enabling it.
@@ -337,15 +366,19 @@ environment settings. Preserve role enablement and the verifier's scope mappings
 
 This requires Linux, the system `/usr/bin/codex`, `/usr/bin/bwrap`, permission to
 create a bubblewrap sandbox, and outbound subscription access. Each invocation
-mounts the login read-only with disposable homes and a text-only model catalog.
+mounts the login read-only with disposable homes. Advisor execution uses a
+text-only model catalog. Discovery reads the native catalog without starting a turn.
 Advisors do not inherit API keys, refresh the login or use the interactive home.
 An expired login requires renewal outside Workbench. A failed login cannot trigger
 quota fallback. The dashboard's executable check does not verify authentication.
 Check the effective model under the last attempt and confirm usable output.
 
-Both `semanticCurator` and `verifier` expose `providers`, `allowedProviders`, `models`, `stale`,
+The dashboard returns `semanticCurator`, `tagGeneration` and `verifier`.
+Their operator PUT routes end in `curator`, `tags` and `verifier`, respectively.
+Send `X-Provider-Picker: open` on dashboard GETs to discover disabled roles.
+All three expose `providers`, `allowedProviders`, `models`, `stale`,
 `enabled`, `active`, `executableAvailable` and `lastAttempt`. Confirm that
-both allow Codex before setting them. Use the local operator listener. Restricted
+all allow Codex before setting them. Use the local operator listener. Restricted
 companion credentials cannot perform these requests. The following Bash example
 uses the workstation port and keeps the antiforgery cookie in a temporary file.
 
@@ -356,18 +389,18 @@ uses the workstation port and keeps the antiforgery cookie in a temporary file.
   cookie=$(mktemp)
   trap 'rm -f -- "$cookie"' EXIT
   curl -fsS "$base/api/dashboard" | jq -e \
-    '[.semanticCurator, .verifier] | all(.allowedProviders | index("codex") != null)'
+    '[.semanticCurator, .tagGeneration, .verifier] | all(.allowedProviders | index("codex") != null)'
   token=$(curl -fsS -c "$cookie" "$base/api/antiforgery" | jq -er .token)
-  for role in curator verifier; do
+  for role in curator tags verifier; do
     curl -fsS -b "$cookie" -X PUT "$base/api/operator/providers/$role" \
       -H "RequestVerificationToken: $token" -H 'Content-Type: application/json' \
       --data '{"provider":"codex","model":null,"fallbackProvider":null,"fallbackModel":null}'
   done
-  curl -fsS "$base/api/dashboard" | jq '{semanticCurator, verifier}'
+  curl -fsS "$base/api/dashboard" | jq '{semanticCurator, tagGeneration, verifier}'
 )
 ```
 
-Each PUT returns HTTP 200 on success. The two saves are independent. Omitted
+Each PUT returns HTTP 200 on success. The three saves are independent. Omitted
 optional fields are equivalent to null. Use only a model ID listed for that
 provider, including for `fallbackModel`. The API rejects extra fields, unknown
 models and disallowed providers. It cannot change grants or CLI arguments.
@@ -380,6 +413,12 @@ Chromium and PostgreSQL regression scenario.
 ```bash
 mise exec dotnet@11.0.100 -- dotnet test MemoryWorkbench.slnx
 ```
+
+Changes to the Claude advisor require a Linux validation run with working
+Bubblewrap, GNU timeout, Python 3 and a disposable PostgreSQL database.
+After restoring the solution, set `MEMORY_WORKBENCH_TEST_DATABASE` and run
+`scripts/test-claude-sandbox.sh`. This lane rejects skipped tests and runs
+synthetic executables inside the real sandbox without a Claude account.
 
 The PostgreSQL recovery tests run when `MEMORY_WORKBENCH_TEST_DATABASE` names a
 disposable or authorized test database. They otherwise skip rather than silently

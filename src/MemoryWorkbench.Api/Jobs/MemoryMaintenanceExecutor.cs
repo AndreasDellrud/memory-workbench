@@ -49,11 +49,17 @@ public sealed class MemoryMaintenanceExecutor(
             var advice = SemanticCuratorAdvice.Empty;
             if (role is MaintenanceRole.Curator or MaintenanceRole.TagBackfill)
             {
-                var route = semanticAdvisor is not null
-                    ? new ProviderRoute<ISemanticCuratorAdvisor>(_ => semanticAdvisor, null)
-                    : providers is null ? null : await providers.CuratorAsync(cancellationToken);
-                if (route is not null && route.Current is not NoOpSemanticCuratorAdvisor)
-                    (command, advice) = await GetSemanticAdviceAsync(command, route, cancellationToken);
+                if (semanticAdvisor is not null and not NoOpSemanticCuratorAdvisor)
+                {
+                    var route = new ProviderRoute<ISemanticCuratorAdvisor>(_ => semanticAdvisor, null);
+                    (command, advice) = await GetSemanticAdviceAsync(command, route, null, true, cancellationToken);
+                }
+                else if (semanticAdvisor is null && providers is not null)
+                {
+                    var (assessment, tags) = await providers.CuratorRoutesAsync(role == MaintenanceRole.TagBackfill, cancellationToken);
+                    if (assessment is not null || tags is not null)
+                        (command, advice) = await GetSemanticAdviceAsync(command, assessment, tags, false, cancellationToken);
+                }
             }
             else if (role == MaintenanceRole.Verifier && verifyScope)
             {
@@ -192,7 +198,9 @@ public sealed class MemoryMaintenanceExecutor(
 
     private async Task<(MemoryMaintenanceCommand, SemanticCuratorAdvice)> GetSemanticAdviceAsync(
         MemoryMaintenanceCommand command,
-        ProviderRoute<ISemanticCuratorAdvisor> advisor,
+        ProviderRoute<ISemanticCuratorAdvisor>? advisor,
+        ProviderRoute<ISemanticCuratorAdvisor>? tagsAdvisor,
+        bool combined,
         CancellationToken cancellationToken)
     {
         if (command.MaxItems is < 1 or > 1000)
@@ -258,8 +266,38 @@ public sealed class MemoryMaintenanceExecutor(
             {
                 var vocabulary = SemanticCuratorProtocol.SelectScopeVocabulary(
                     tagCounts.Select(item => new SemanticCuratorTagFrequency(item.Key, item.Value))).ToArray();
-                advice = await RunCuratorBatchAsync(advisor, cli => cli.AdviseAsync(
-                    command.Project, command.Role, batch, activeRecords, vocabulary, adviceCancellation.Token), adviceCancellation.Token);
+                if (command.Role == MaintenanceRole.TagBackfill || combined)
+                    advice = await RunCuratorBatchAsync(combined ? advisor! : tagsAdvisor!, cli => cli.AdviseAsync(
+                        command.Project, command.Role, batch, activeRecords, vocabulary, adviceCancellation.Token), adviceCancellation.Token);
+                else
+                {
+                    async Task<SemanticCuratorAdvice> RunPartAsync(ProviderRoute<ISemanticCuratorAdvisor>? route, bool tags)
+                    {
+                        if (route is null || !tags && activeRecords.Length == 0)
+                            return SemanticCuratorAdvice.Empty;
+                        var inputs = tags ? batch.Where(item => item.Tags.Length == 0).ToArray() : batch;
+                        if (inputs.Length == 0)
+                            return SemanticCuratorAdvice.Empty;
+                        try
+                        {
+                            var result = await RunCuratorBatchAsync(route, cli => cli.AdviseAsync(
+                                command.Project, command.Role, inputs, tags ? [] : activeRecords,
+                                tags ? vocabulary : [], adviceCancellation.Token), adviceCancellation.Token);
+                            return result.Response == CuratorResponse.Success ? result : SemanticCuratorAdvice.Empty;
+                        }
+                        catch
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            return SemanticCuratorAdvice.Empty;
+                        }
+                    }
+
+                    // Both share the deadline. A stale route, timeout or malformed response only loses its own output.
+                    var assessment = RunPartAsync(advisor, false);
+                    var tagging = RunPartAsync(tagsAdvisor, true);
+                    await Task.WhenAll(assessment, tagging);
+                    advice = new((await assessment).Assessments, (await tagging).TagProposals);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {

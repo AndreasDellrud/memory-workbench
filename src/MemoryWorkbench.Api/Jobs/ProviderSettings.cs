@@ -20,7 +20,7 @@ internal static class ProviderPolicy
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         }
         return entries.Select(entry => entry?.ToLowerInvariant()).OfType<string>()
-            .Where(entry => entry is "agy" or "codex" or "copilot").Distinct().ToArray();
+            .Where(entry => entry is "agy" or "codex" or "copilot" or "claude").Distinct().ToArray();
     }
 }
 
@@ -56,31 +56,31 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
 {
     private readonly ConcurrentDictionary<string, ProviderAttempt> attempts = new();
 
-    private static readonly string[] Supported = ["copilot", "agy", "codex"];
+    private static readonly string[] Supported = ["copilot", "agy", "codex", "claude"];
     internal Func<string, string> DefaultExecutable { get; init; } = ProviderRuntime.DefaultExecutable;
-    internal Func<string, CancellationToken, Task<ModelCatalog>>? Discover { get; init; }
+    internal Func<string, string, CancellationToken, Task<ModelCatalog>>? Discover { get; init; }
 
     private sealed record Runtime(string Id, string Executable, ModelCatalog Catalog)
     {
         public bool Available => Catalog.Unavailable is null;
-        public bool Listed(string? model) => model is null || Catalog.Models.Contains(model);
+        public bool Listed(string? model) => Catalog.Listed(model);
         public bool Accepts(string? model) => Available && Listed(model);
     }
 
-    private sealed record Selection(ProviderPreference Choice, bool Saved, Dictionary<string, Runtime> Providers)
+    private sealed record Selection(ProviderPreference Choice, bool Saved, bool Inherited, Dictionary<string, Runtime> Providers)
     {
         public Runtime? Primary => Providers.GetValueOrDefault(Choice.Provider);
         public Runtime? Alternate => Providers.GetValueOrDefault(Choice.FallbackProvider ?? "");
-        // Existing local models for providers without discovery remain service-only.
+        // Keep operator-configured native models private and usable on existing installations.
         public bool Valid => Primary is { Available: true } runtime
-            && (!Saved && runtime.Id != "copilot" || runtime.Listed(Choice.Model));
+            && (!Saved && runtime.Id is not ("copilot" or "claude") || runtime.Listed(Choice.Model));
         public bool ValidFallback => Choice.FallbackProvider is null ? Choice.FallbackModel is null
             : Choice.FallbackProvider != Choice.Provider && Alternate?.Accepts(Choice.FallbackModel) == true;
     }
 
-    private static string Section(string role) => role == "curator" ? "SemanticCurator" : "Verifier";
+    private static string Section(string role) => role != "verifier" ? "SemanticCurator" : "Verifier";
 
-    private string[] Allowed(string role) => role == "curator"
+    private string[] Allowed(string role) => role != "verifier"
         ? ProviderPolicy.ReadAllowed(configuration.GetSection("SemanticCurator"), SemanticCuratorOptions.DefaultAllowedProviders)
         : CliRepositoryVerificationAdvisor.AllowedProviders(configuration.GetSection("Verifier"));
 
@@ -88,32 +88,32 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
     {
         token.ThrowIfCancellationRequested();
         var section = configuration.GetSection(Section(role));
-        var original = section["Provider"] ?? (role == "curator" ? "agy" : "");
+        var original = section["Provider"] ?? (role != "verifier" ? "agy" : "");
         var path = section["Executable"]?.Trim();
         if (!original.Trim().Equals(provider, StringComparison.OrdinalIgnoreCase)
-            || path is null || role == "curator" && path.Length == 0)
+            || path is null || role != "verifier" && path.Length == 0)
             path = section[$"Executables:{provider}"]?.Trim() ?? DefaultExecutable(provider);
 
         if (!ProviderRuntime.Installed(path))
             return new(provider, path, new([], "", $"Not installed or invalid executable. Check {Section(role)}:Executable or {Section(role)}:Executables:{provider}."));
-        if (provider == "copilot")
-        {
-            if (!discover)
-                return new(provider, path, ModelCatalog.Deferred);
-            var publicIds = section["CopilotPublicModels"]?.Split(',', StringSplitOptions.TrimEntries);
-            var catalog = Discover is null ? await CopilotDiscovery.DiscoverAsync(path, token, publicIds) : await Discover(path, token);
-            return new(provider, path, catalog);
-        }
-
+        if (provider == "claude")
+            return new(provider, path, ClaudeAdvisorProcess.Catalog(section["ClaudePublicModels"]));
         if (provider == "codex" && !string.IsNullOrEmpty(section["CodexAuthFile"])
             && (!CodexAdvisorProcess.SubscriptionAvailable(path, section["CodexAuthFile"]) || !ProviderRuntime.Installed("/usr/bin/bwrap")))
             return new(provider, path, new([], "", $"Subscription unavailable. Check {Section(role)}:CodexAuthFile."));
 
-        string[] models = provider == "codex"
-            ? ["gpt-6.3-astra", CodexAdvisorProcess.SubscriptionDefault, "gpt-6.1-sol"]
-            : ["gemini-3.1-pro", "gemini-3-flash"];
-        return new(provider, path, new(models, "Discovery unsupported. Model list and sign-in unverified."));
+        if (!discover)
+            return new(provider, path, ModelCatalog.Deferred);
+
+        var catalog = Discover is not null ? await Discover(provider, path, token)
+            : provider == "copilot" ? await CopilotDiscovery.DiscoverAsync(path, token,
+                section["CopilotPublicModels"]?.Split(',', StringSplitOptions.TrimEntries))
+            : await NativeModelDiscovery.DiscoverAsync(provider, path, section["CodexAuthFile"], token);
+        return new(provider, path, catalog);
     }
+
+    // The original curator document is the upgrade baseline for both independent preferences.
+    private static string PreferenceId(string role) => role == "curator" ? "assessment" : role;
 
     internal async Task<bool> SaveAsync(string role, ProviderRequest request, CancellationToken token)
     {
@@ -127,31 +127,50 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
             return false;
 
         await using var session = store.LightweightSession();
-        session.Store(new ProviderPreference(role, request.Provider, request.Model, request.FallbackProvider, request.FallbackModel));
+        session.Store(new ProviderPreference(PreferenceId(role), request.Provider, request.Model, request.FallbackProvider, request.FallbackModel));
         await session.SaveChangesAsync(token);
         return true;
     }
 
-    private async Task<Selection> LoadAsync(string role, bool dashboard, CancellationToken token, bool discover = true)
+    private async Task<Selection> LoadAsync(string role, bool dashboard, CancellationToken token, bool discover = true,
+        Dictionary<string, Task<Runtime>>? shared = null)
     {
         await using var session = store.QuerySession();
-        var saved = await session.LoadAsync<ProviderPreference>(role, token);
+        var saved = await session.LoadAsync<ProviderPreference>(PreferenceId(role), token);
+        var inherited = saved is null && role != "verifier";
+        if (inherited)
+            saved = await session.LoadAsync<ProviderPreference>("curator", token);
+        if (saved is not null)
+            saved = saved with { Id = role };
         var section = configuration.GetSection(Section(role));
-        var provider = section["Provider"] ?? (role == "curator" ? "agy" : "");
+        var provider = section["Provider"] ?? (role != "verifier" ? "agy" : "");
         var model = section["Model"]?.Trim();
         var choice = saved ?? new(role, provider.Trim().ToLowerInvariant(), string.IsNullOrEmpty(model) ? null : model, null, null);
-        var providers = new Dictionary<string, Runtime>();
-        foreach (var id in Allowed(role))
-            if (dashboard || id == choice.Provider || id == choice.FallbackProvider)
-                providers[id] = await ResolveAsync(role, id, token, discover);
-        return new(choice, saved is not null, providers);
+        shared ??= [];
+        var selected = Allowed(role).Where(id => dashboard || id == choice.Provider || id == choice.FallbackProvider).ToArray();
+        foreach (var id in selected)
+            if (!shared.ContainsKey(id))
+                shared[id] = ResolveAsync(role, id, token, discover);
+        var resolved = await Task.WhenAll(selected.Select(id => shared[id]));
+        var providers = resolved.ToDictionary(runtime => runtime.Id);
+        return new(choice, saved is not null, inherited && saved is not null, providers);
     }
 
-    internal async Task<object> DescribeAsync(string role, CancellationToken token, bool pickerOpen = false)
+    internal async Task<(object Assessment, object Tags)> DescribeCuratorsAsync(CancellationToken token, bool pickerOpen)
+    {
+        var probes = new Dictionary<string, Task<Runtime>>();
+        return (await DescribeAsync("curator", token, pickerOpen, probes), await DescribeAsync("tags", token, pickerOpen, probes));
+    }
+
+    internal Task<object> DescribeAsync(string role, CancellationToken token, bool pickerOpen = false) =>
+        DescribeAsync(role, token, pickerOpen, []);
+
+    private async Task<object> DescribeAsync(string role, CancellationToken token, bool pickerOpen,
+        Dictionary<string, Task<Runtime>> probes)
     {
         var section = Section(role);
         var enabled = configuration.GetValue<bool>($"{section}:Enabled");
-        var selection = await LoadAsync(role, true, token, enabled || pickerOpen);
+        var selection = await LoadAsync(role, true, token, enabled || pickerOpen, probes);
         var choice = selection.Choice;
         var primary = selection.Primary;
         var invalidPrimary = !selection.Valid && primary?.Catalog != ModelCatalog.Deferred;
@@ -170,6 +189,10 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
         var mapped = role == "verifier" ? RepositoryVerifier.MappedScopeCount(configuration) : (int?)null;
         if (mapped == 0)
             reasons.Add("No projects mapped in Verifier:ScopeRepositories.");
+
+        var attempt = attempts.GetValueOrDefault(role);
+        if (attempt?.Model is not null && selection.Providers.GetValueOrDefault(attempt.Provider)?.Listed(attempt.Model) != true)
+            attempt = attempt with { Model = null, ModelHidden = true };
 
         return new
         {
@@ -190,7 +213,7 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
             fallbackProvider = Supported.Contains(choice.FallbackProvider) ? choice.FallbackProvider : null,
             fallbackModel = fallbackModelHidden ? null : choice.FallbackModel,
             fallbackModelHidden,
-            lastAttempt = attempts.GetValueOrDefault(role)
+            lastAttempt = attempt
         };
     }
 
@@ -200,7 +223,8 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
         var authFile = configuration[$"{Section(choice.Id)}:CodexAuthFile"];
         T Build(Runtime runtime, string? model, bool fallback, Action quota)
         {
-            model = CodexAdvisorProcess.EffectiveModel(runtime.Id, model, authFile);
+            model = CodexAdvisorProcess.EffectiveModel(runtime.Id, model, authFile,
+                tagging: choice.Id == "tags" && !selection.Inherited);
             return create(runtime, model, () =>
             {
                 var hidden = !runtime.Listed(model);
@@ -213,18 +237,31 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
                 ? quota => Build(other, choice.FallbackModel, true, quota) : null);
     }
 
-    internal async Task<ProviderRoute<ISemanticCuratorAdvisor>?> CuratorAsync(CancellationToken token)
+    internal async Task<(ProviderRoute<ISemanticCuratorAdvisor>? Assessment, ProviderRoute<ISemanticCuratorAdvisor>? Tags)>
+        CuratorRoutesAsync(bool backfill, CancellationToken token)
+    {
+        // A probe is valid only for this job and service section. Never share quota state across roles.
+        var probes = new Dictionary<string, Task<Runtime>>();
+        var assessment = backfill ? null : await CuratorAsync(token, false, probes);
+        return (assessment, await CuratorAsync(token, true, probes));
+    }
+
+    internal Task<ProviderRoute<ISemanticCuratorAdvisor>?> CuratorAsync(CancellationToken token, bool tags = false) =>
+        CuratorAsync(token, tags, []);
+
+    private async Task<ProviderRoute<ISemanticCuratorAdvisor>?> CuratorAsync(CancellationToken token, bool tags,
+        Dictionary<string, Task<Runtime>> probes)
     {
         var options = CliSemanticCuratorAdvisor.ReadOptions(configuration);
         if (!options.Enabled)
             return null;
-        var selection = await LoadAsync("curator", false, token);
+        var selection = await LoadAsync(tags ? "tags" : "curator", false, token, shared: probes);
         if (!selection.Valid)
             return null;
         return Route<ISemanticCuratorAdvisor>(selection, (runtime, model, attempt, quota) =>
             new CliSemanticCuratorAdvisor(options with
             {
-                Provider = runtime.Id, Model = model, Executable = runtime.Executable
+                Provider = runtime.Id, Model = model, Executable = runtime.Executable, TagsOnly = tags
             }, logger) { OnAttempt = attempt, OnQuota = quota });
     }
 
@@ -243,6 +280,7 @@ public sealed class ProviderSettings(IDocumentStore store, IConfiguration config
                     ["Verifier:Provider"] = runtime.Id,
                     ["Verifier:CodexAuthFile"] = auth,
                     ["Verifier:Model"] = model,
+                    ["Verifier:ClaudePublicModels"] = string.Join(',', runtime.Catalog.Models),
                     ["Verifier:Executable"] = runtime.Executable,
                     ["Verifier:AllowedProviders"] = string.Join(',', selection.Providers.Keys),
                     ["Verifier:TimeoutSeconds"] = timeout

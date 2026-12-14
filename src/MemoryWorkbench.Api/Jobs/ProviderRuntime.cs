@@ -77,25 +77,38 @@ internal static class ProviderRuntime
     }
 }
 
-internal sealed record ModelCatalog(string[] Models, string Discovery, string? Unavailable = null)
+internal sealed partial record ModelCatalog(string[] Models, string Discovery, string? Unavailable = null)
 {
+    internal bool Listed(string? model) => model is null || Models.Contains(model);
+
     internal static readonly ModelCatalog Deferred = new([], "Open Providers to check sign-in and models.", "Discovery deferred.");
     internal static readonly ModelCatalog Unsupported = new([],
         "Model discovery failed or is unsupported. Sign-in unverified. Only Provider default is available.");
     internal static readonly ModelCatalog SignedOut = new([], "Model discovery unavailable.", "Not signed in for this service.");
-}
 
-internal static partial class CopilotDiscovery
-{
+    internal const int MaximumModels = 512;
+    internal static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+    internal static ModelCatalog FromPublicIds(IEnumerable<string> models)
+    {
+        var ids = models.Distinct(StringComparer.Ordinal).Take(MaximumModels + 1).Order(StringComparer.Ordinal).ToArray();
+        return ids.Length > MaximumModels ? Unsupported
+            : new(ids, ids.Length == 0 ? "No selectable public models returned. Only Provider default is available."
+                : "Discovered for the service login.");
+    }
+
     // Never return arbitrary deployment names, BYOK identifiers, display names or diagnostics.
     [GeneratedRegex(@"\A(?:(?:gpt|gemini)-[0-9]+(?:\.[0-9]+)*|claude-(?:opus|sonnet|haiku)-[0-9]+(?:\.[0-9]+)*|o[0-9]+)(?:-(?:astra|sol|terra|luna|mini|nano|pro|flash|lite|preview|codex|max|fast|thinking|chat|[0-9]{2,4}))*\z", RegexOptions.CultureInvariant)]
-    private static partial Regex PublicId();
+    internal static partial Regex PublicId();
+}
 
+internal static class CopilotDiscovery
+{
     internal static async Task<ModelCatalog> DiscoverAsync(string executable, CancellationToken token,
         IReadOnlyCollection<string>? additionalPublicIds = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(5));
+        deadline.CancelAfter(ModelCatalog.Timeout);
         DirectoryInfo? directory = null;
         try
         {
@@ -116,9 +129,7 @@ internal static partial class CopilotDiscovery
                 if (!(await client.GetAuthStatusAsync(deadline.Token)).IsAuthenticated)
                     return ModelCatalog.SignedOut;
                 var models = await client.ListModelsAsync(deadline.Token);
-                var ids = models.Where(model => IsPublic(model, additionalPublicIds)).Select(model => model.Id).Distinct().Order(StringComparer.Ordinal).ToArray();
-                return new(ids, ids.Length == 0 ? "No selectable public models returned. Only Provider default is available."
-                    : "Discovered for the service login.");
+                return ModelCatalog.FromPublicIds(models.Where(model => IsPublic(model, additionalPublicIds)).Select(model => model.Id));
             }
             finally
             {
@@ -140,7 +151,7 @@ internal static partial class CopilotDiscovery
 
 #pragma warning disable MCPSDK001 // Native provider attribution is experimental in SDK 2.0.
     private static bool IsPublic(Model model, IReadOnlyCollection<string>? additionalPublicIds) =>
-        model.Id is { Length: > 0 and <= 80 } && (PublicId().IsMatch(model.Id)
+        model.Id is { Length: > 0 and <= 80 } && (ModelCatalog.PublicId().IsMatch(model.Id)
             || additionalPublicIds?.Contains(model.Id) == true && char.IsAsciiLetter(model.Id[0])
                 && model.Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.'))
         && model.CustomModel is null && model.Utility != true

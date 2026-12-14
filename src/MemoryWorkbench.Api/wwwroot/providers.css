@@ -1,5 +1,5 @@
 #provider-settings {
-  width: min(94vw, 780px);
+  width: min(94vw, 1140px);
   max-height: 90vh;
   overflow: auto;
 }

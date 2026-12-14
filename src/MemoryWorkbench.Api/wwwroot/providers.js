@@ -5,7 +5,8 @@ function createProviderControls({ request, refresh, formatTime }) {
   const providerNames = {
     copilot: 'GitHub Copilot',
     agy: 'Antigravity',
-    codex: 'Codex'
+    codex: 'Codex',
+    claude: 'Claude Code'
   };
   const hiddenModel = '__hidden_model__';
 
@@ -181,7 +182,7 @@ function createProviderControls({ request, refresh, formatTime }) {
       const stale = value?.stale ? 'A saved selection is stale. Review the provider and model selections.' : '';
       const scopes = value?.mappedScopeCount != null
         ? `${value.mappedScopeCount} mapped project ${value.mappedScopeCount === 1 ? 'scope' : 'scopes'}` : '';
-      const section = role === 'curator' ? 'SemanticCurator' : 'Verifier';
+      const section = role !== 'verifier' ? 'SemanticCurator' : 'Verifier';
       const allowed = value?.allowedProviders.map(id => providerNames[id]).join(', ') || 'None';
       const policy = value ? `${section}:Enabled is ${value.enabled}. ${section}:AllowedProviders allows ${allowed}.` : '';
       context.textContent = [reason, stale, scopes, policy].filter(Boolean).join(' · ');
@@ -210,7 +211,8 @@ function createProviderControls({ request, refresh, formatTime }) {
     };
   }
 
-  const updateCurator = setupRole('curator', 'Semantic Curator');
+  const updateCurator = setupRole('curator', 'Semantic assessment');
+  const updateTags = setupRole('tags', 'Tag generation and backfill');
   const updateVerifier = setupRole('verifier', 'Tier 2 Verifier');
   const openButton = document.getElementById('open-providers');
   const fallbackIndicator = document.getElementById('provider-fallback-indicator');
@@ -222,10 +224,11 @@ function createProviderControls({ request, refresh, formatTime }) {
   document.getElementById('refresh-providers').addEventListener('click', refresh);
 
   return {
-    update(curator, verifier) {
+    update(curator, verifier, tags) {
+      updateTags(tags);
       updateCurator(curator);
       updateVerifier(verifier);
-      fallbackIndicator.hidden = !curator?.lastAttempt?.fallbackUsed && !verifier?.lastAttempt?.fallbackUsed;
+      fallbackIndicator.hidden = !tags?.lastAttempt?.fallbackUsed && !curator?.lastAttempt?.fallbackUsed && !verifier?.lastAttempt?.fallbackUsed;
     }
   };
 }

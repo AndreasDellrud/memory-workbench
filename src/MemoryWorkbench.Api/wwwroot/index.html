@@ -2433,13 +2433,13 @@
         const ctrl = new AbortController();
         sourcesCtrl = ctrl;
         try {
-          const { sources: rows, semanticCurator: curator, verifier } = await request('/api/dashboard', {
+          const { sources: rows, semanticCurator: curator, verifier, tagGeneration } = await request('/api/dashboard', {
             headers: $('#provider-settings').open ? { 'X-Provider-Picker': 'open' } : {},
             signal: ctrl.signal, cache: 'no-store'
           });
           if (ctrl.signal.aborted) return;
           state.sources = rows;
-          providers.update(curator, verifier);
+          providers.update(curator, verifier, tagGeneration);
 
           const reviewed = rows.filter(r => r.status === 'Reviewed').length;
           const attention = rows.filter(r => r.status !== 'Reviewed').length;

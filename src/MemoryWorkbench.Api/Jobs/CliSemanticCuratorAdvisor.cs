@@ -13,7 +13,9 @@ public sealed record SemanticCuratorOptions
     public string Provider { get; init; } = "agy";
     public string AllowedProviders { get; init; } = DefaultAllowedProviders;
     public string? Executable { get; init; }
+    internal bool? TagsOnly { get; init; }
     internal string? CodexAuthFile { get; init; }
+    public string? ClaudePublicModels { get; init; }
     public string? Model { get; init; }
     public string? Effort { get; init; } = "low";
     public int TimeoutSeconds { get; init; } = 30;
@@ -31,11 +33,13 @@ public sealed record SemanticCuratorOptions
         var reason = !Enabled ? "Disabled by configuration."
             : !known ? "Unknown semantic curator provider."
             : !allowed.Contains(provider, StringComparer.Ordinal) ? "Provider is outside this machine's allowlist."
+            : provider == "claude" && !string.IsNullOrEmpty(Model)
+                && !ClaudeAdvisorProcess.Catalog(ClaudePublicModels).Listed(Model) ? "Claude model is outside this role's catalog."
             : null;
         return new(Enabled, reason is null, known ? provider : null, allowed, reason);
     }
 
-    private static bool IsKnownProvider(string provider) => provider is "agy" or "codex" or "copilot";
+    private static bool IsKnownProvider(string provider) => provider is "agy" or "codex" or "copilot" or "claude";
 }
 
 public sealed record SemanticCuratorStatus(
@@ -90,6 +94,7 @@ public sealed class CliSemanticCuratorAdvisor(
         {
             CodexAuthFile = section["CodexAuthFile"],
             Executable = section["Executable"]?.Trim(),
+            ClaudePublicModels = section["ClaudePublicModels"],
             Model = section["Model"]?.Trim(),
             Effort = string.IsNullOrWhiteSpace(section["Effort"]) ? "low" : section["Effort"]!.Trim(),
             TimeoutSeconds = int.TryParse(section["TimeoutSeconds"], out var seconds) ? seconds : 30,
@@ -149,7 +154,7 @@ public sealed class CliSemanticCuratorAdvisor(
         if (candidateBatch.Length == 0 || (activeBatch.Length == 0 && candidateBatch.All(record => record.Tags.Length > 0)))
             return SemanticCuratorAdvice.Empty with { Response = CuratorResponse.NotAttempted };
 
-        var prompt = SemanticCuratorProtocol.BuildPrompt(scopeKey, candidateBatch, activeBatch, scopeTags, role);
+        var prompt = SemanticCuratorProtocol.BuildPrompt(scopeKey, candidateBatch, activeBatch, scopeTags, role, options.TagsOnly);
         var timeoutSeconds = Math.Clamp(options.TimeoutSeconds, 5, 180);
 
         try
@@ -164,9 +169,13 @@ public sealed class CliSemanticCuratorAdvisor(
                 StandardOutputEncoding = Encoding.UTF8,
                 RedirectStandardError = true
             };
-            var rawOutput = provider == "copilot"
-                ? await RunCopilotAsync(startInfo, prompt, timeoutSeconds, cancellationToken)
-                : await RunProviderAsync(startInfo, provider, prompt, timeoutSeconds, cancellationToken);
+            var rawOutput = provider switch
+            {
+                "claude" => await ClaudeAdvisorProcess.CurateAsync(startInfo, options.Model, prompt, timeoutSeconds,
+                    cancellationToken, OnAttempt, OnQuota),
+                "copilot" => await RunCopilotAsync(startInfo, prompt, timeoutSeconds, cancellationToken),
+                _ => await RunProviderAsync(startInfo, provider, prompt, timeoutSeconds, cancellationToken)
+            };
             var payload = provider switch
             {
                 "agy" => ExtractAgyResponse(rawOutput),
@@ -182,7 +191,7 @@ public sealed class CliSemanticCuratorAdvisor(
                 ? $"semantic-curator:{provider}"
                 : $"semantic-curator:{provider}:{model}";
 
-            if (role == MaintenanceRole.TagBackfill)
+            if (role == MaintenanceRole.TagBackfill || options.TagsOnly == true)
                 return SemanticCuratorProtocol.ParseTagResponse(payload, allowedTagIds, advisorIdentity);
 
             return new SemanticCuratorAdvice(

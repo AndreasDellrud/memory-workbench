@@ -113,9 +113,10 @@ public sealed partial class CompanionAccessTests
                         Assert.Equal("copilot", id);
                         return Environment.ProcessPath!;
                     },
-                    Discover = (path, _) =>
+                    Discover = (provider, path, _) =>
                     {
                         Assert.Equal(Environment.ProcessPath, path);
+                        if (provider == "agy") return Task.FromResult(ModelCatalog.Unsupported);
                         probes++;
                         return Task.FromResult(catalog);
                     }
@@ -163,7 +164,7 @@ public sealed partial class CompanionAccessTests
                 Assert.False(await settings.SaveAsync(role, primary, default));
                 Assert.False(await settings.SaveAsync(role, fallback, default));
                 var restricted = await Status();
-                Assert.Equal(3, restricted.GetProperty("providers").GetArrayLength());
+                Assert.Equal(4, restricted.GetProperty("providers").GetArrayLength());
                 Assert.Equal(0, probes);
             }
         });
