@@ -5,6 +5,12 @@ using System.Text.Json;
 Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = new UTF8Encoding(false);
 Console.Out.NewLine = "\r\n";
+if (args.Contains("--stdio", StringComparer.Ordinal))
+{
+    await RunDiscoveryAsync();
+    return 0;
+}
+
 var prompt = Console.In.ReadToEnd();
 string[] required = ["--output-format=json", "--available-tools=ask_user", "--no-ask-user", "--no-bash-env",
     "--disable-builtin-mcps", "--no-custom-instructions", "--no-auto-update", "--sync-session=off",
@@ -51,3 +57,46 @@ if (Scenario("truncated"))
 else
     Emit("session.shutdown", payload);
 return 0;
+
+static async Task RunDiscoveryAsync()
+{
+    using var input = Console.OpenStandardInput();
+    using var output = Console.OpenStandardOutput();
+    while (true)
+    {
+        var header = new List<byte>();
+        while (!header.TakeLast(4).SequenceEqual("\r\n\r\n"u8.ToArray()))
+        {
+            var value = input.ReadByte();
+            if (value < 0)
+                return;
+            header.Add((byte)value);
+        }
+
+        var length = int.Parse(Encoding.ASCII.GetString(header.ToArray())
+            .Split("\r\n", StringSplitOptions.RemoveEmptyEntries)
+            .Single(line => line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase))
+            .Split(':')[1].Trim(), System.Globalization.CultureInfo.InvariantCulture);
+        var requestBytes = new byte[length];
+        await input.ReadExactlyAsync(requestBytes);
+        using var request = JsonDocument.Parse(requestBytes);
+        if (!request.RootElement.TryGetProperty("id", out var id))
+            continue;
+
+        var method = request.RootElement.GetProperty("method").GetString();
+        if (method == "connect")
+            await Task.Delay(TimeSpan.FromSeconds(6));
+        object result = method switch
+        {
+            "connect" => new { protocolVersion = 4 },
+            "auth.getStatus" => new { isAuthenticated = true },
+            "models.list" => new { models = new[] { new { id = "gpt-13.2" } } },
+            _ => throw new InvalidOperationException("Unexpected discovery request.")
+        };
+        var response = JsonSerializer.SerializeToUtf8Bytes(new { id, jsonrpc = "2.0", result });
+        var prefix = Encoding.ASCII.GetBytes($"Content-Length: {response.Length}\r\n\r\n");
+        await output.WriteAsync(prefix);
+        await output.WriteAsync(response);
+        await output.FlushAsync();
+    }
+}
