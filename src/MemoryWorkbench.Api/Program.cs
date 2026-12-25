@@ -82,13 +82,18 @@ app.UseStaticFiles();
 app.UseAntiforgery();
 app.MapGet("/api/antiforgery", (Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, HttpContext context) =>
     Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
+// Historical only. The worker health check continues to determine current readiness.
+var recallWarmupAtStartup = "skipped";
 app.MapHealthChecks("/health", new HealthCheckOptions
 {
-    ResponseWriter = (context, report) => context.Response.WriteAsJsonAsync(new
+    ResponseWriter = (context, report) =>
     {
-        status = report.Status == HealthStatus.Healthy ? "ready" : "unavailable",
-        backgroundWorker = report.Entries["backgroundWorker"].Status.ToString()
-    })
+        var status = report.Status == HealthStatus.Healthy ? "ready" : "unavailable";
+        var backgroundWorker = report.Entries["backgroundWorker"].Status.ToString();
+        return companionAccess.Restricted
+            ? context.Response.WriteAsJsonAsync(new { status, backgroundWorker, recallWarmupAtStartup })
+            : context.Response.WriteAsJsonAsync(new { status, backgroundWorker });
+    }
 });
 app.MapMcp("/mcp");
 app.MapMemoryInspection();
@@ -616,6 +621,24 @@ app.MapPost("/api/candidates/review", async (
     catch (SourceCatalogueIncompleteException exception) { return Results.Conflict(new { error = exception.Message }); }
     catch (SourcePreviouslyDeletedException) { return Results.StatusCode(StatusCodes.Status410Gone); }
 });
+
+if (companionAccess.Restricted && app.Configuration.GetValue("DiscussionRecall:WarmAtStartup", true))
+{
+    try
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var scope = app.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<DiscussionRepository>().WarmRecallAsync(timeout.Token);
+        recallWarmupAtStartup = "succeeded";
+    }
+    catch (Exception ex) when (ex is not OutOfMemoryException)
+    {
+        // Optional optimization. Marten can wrap storage failures and cancellation.
+        // Never log exception details, which may contain database or discussion data.
+        recallWarmupAtStartup = "failed";
+        app.Logger.LogWarning("Discussion recall initialization failed.");
+    }
+}
 
 app.Run();
 

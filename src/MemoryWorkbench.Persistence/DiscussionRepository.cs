@@ -246,6 +246,12 @@ public sealed class DiscussionRepository(
         }
     }
 
+    // Exercise schema initialization and the lexical query with no authorized sources.
+    public async Task WarmRecallAsync(CancellationToken cancellationToken)
+    {
+        await RecallCurrentAsync("", "warmup", 1, [], cancellationToken);
+    }
+
     private async Task<IReadOnlyList<DiscussionRecallItem>> RecallCurrentAsync(
         string project, string query, int limit, string[]? allowedSourceIds, CancellationToken cancellationToken)
     {
