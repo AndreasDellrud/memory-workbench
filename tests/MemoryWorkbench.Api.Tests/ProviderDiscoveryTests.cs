@@ -85,6 +85,35 @@ public sealed partial class CompanionAccessTests
             CopilotDiscovery.DiscoverAsync(executable, cancel.Token).WaitAsync(TimeSpan.FromSeconds(4)));
     }
 
+    [Fact]
+    public async Task ProviderDiscovery_accepts_slow_but_bounded_copilot_startup()
+    {
+        var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "CuratorFixture.exe" : "CuratorFixture");
+        Assert.True(File.Exists(executable), executable);
+        DirectoryInfo? launcher = null;
+        try
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                launcher = Directory.CreateTempSubdirectory("mwb-discovery-fixture-");
+                var runtime = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+                var host = Path.GetFullPath(Path.Combine(runtime, "../../..", "dotnet"));
+                static string Quote(string value) => "'" + value.Replace("'", "'\\''") + "'";
+                var script = $"#!/bin/sh\nexec {Quote(host)} {Quote(executable + ".dll")} \"$@\"\n";
+                executable = Path.Combine(launcher.FullName, "fixture");
+                File.WriteAllText(executable, script);
+                File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
+
+            var catalog = await CopilotDiscovery.DiscoverAsync(executable, default);
+            Assert.Equal(["gpt-13.2"], catalog.Models);
+        }
+        finally
+        {
+            launcher?.Delete(recursive: true);
+        }
+    }
+
     [PostgreSqlFact]
     public async Task ProviderDiscovery_revalidates_both_slots_without_probing_disallowed_runtimes()
     {

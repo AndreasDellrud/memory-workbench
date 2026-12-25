@@ -242,7 +242,8 @@ public sealed class RepositoryVerifierTests
         var examinations = await repository.Verifier(enabled: true, provider: "codex", executable: executable)
             .ExamineAsync("example", candidates, default);
         var command = new MemoryMaintenanceCommand("cli-verification", "example", MaintenanceRole.Verifier, 2,
-            DateTimeOffset.UtcNow, VerifyScope: true) { VerificationCandidates = candidates };
+            DateTimeOffset.UtcNow, VerifyScope: true)
+        { VerificationCandidates = candidates };
         var plan = new MemoryMaintenancePlanner().Plan(command, candidates, examinations);
 
         Assert.Collection(plan.Transitions,
@@ -409,7 +410,8 @@ public sealed class RepositoryVerifierTests
                 Locator = locator,
                 Sha256 = hash
             }
-        }, DateTimeOffset.UtcNow) with { Lifecycle = MemoryLifecycle.Active };
+        }, DateTimeOffset.UtcNow) with
+        { Lifecycle = MemoryLifecycle.Active };
 
     internal sealed class RepositoryFixture : IDisposable
     {
@@ -460,9 +462,9 @@ public sealed class RepositoryVerifierTests
 
         private string Git(params string[] args)
         {
-            var info = VerificationProcess.Create("/usr/bin/git", Root);
+            var info = VerificationProcess.Create(ProviderRuntime.DefaultExecutable("git"), Root);
             info.Environment["GIT_CONFIG_NOSYSTEM"] = "1";
-            info.Environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
+            info.Environment["GIT_CONFIG_GLOBAL"] = OperatingSystem.IsWindows() ? "NUL" : "/dev/null";
             foreach (var arg in args)
                 info.ArgumentList.Add(arg);
             using var process = Process.Start(info)!;
@@ -473,6 +475,20 @@ public sealed class RepositoryVerifierTests
             return stdout;
         }
 
-        public void Dispose() => Directory.Delete(Root, recursive: true);
+        public void Dispose()
+        {
+            var objects = Path.Combine(Root, ".git", "objects");
+            if (OperatingSystem.IsWindows() && Directory.Exists(objects))
+            {
+                var options = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint
+                };
+                foreach (var file in Directory.EnumerateFiles(objects, "*", options))
+                    File.SetAttributes(file, File.GetAttributes(file) & ~FileAttributes.ReadOnly);
+            }
+            Directory.Delete(Root, recursive: true);
+        }
     }
 }

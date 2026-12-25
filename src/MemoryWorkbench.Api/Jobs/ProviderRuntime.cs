@@ -104,11 +104,13 @@ internal sealed partial record ModelCatalog(string[] Models, string Discovery, s
 
 internal static class CopilotDiscovery
 {
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
+
     internal static async Task<ModelCatalog> DiscoverAsync(string executable, CancellationToken token,
         IReadOnlyCollection<string>? additionalPublicIds = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(ModelCatalog.Timeout);
+        deadline.CancelAfter(Timeout);
         DirectoryInfo? directory = null;
         try
         {
@@ -121,7 +123,8 @@ internal static class CopilotDiscovery
             connection.Environment = info.Environment.ToDictionary(pair => pair.Key, pair => pair.Value!);
             await using var client = new CopilotClient(new CopilotClientOptions
             {
-                Mode = CopilotClientMode.Empty, Runtime = connection
+                Mode = CopilotClientMode.Empty,
+                Runtime = connection
             });
             try
             {
