@@ -222,6 +222,8 @@ public sealed partial class CompanionAccessTests
 
     private static Dictionary<string, string?> Settings(string project) => new()
     {
+        // Boundary tests must not open a database just to start the host.
+        ["DiscussionRecall:WarmAtStartup"] = "false",
         ["CompanionAccess:Mode"] = "Restricted",
         ["CompanionAccess:Grants:0:Caller"] = "synthetic-caller",
         ["CompanionAccess:Grants:0:Project"] = project,

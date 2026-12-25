@@ -8,6 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.PostgreSQL" />
+    <!-- Aspire 13.6.5 brings in vulnerable YamlDotNet 18.1.0 transitively.
+         Keep the central 18.1.2 security pin scoped to AppHost until Aspire upgrades. -->
     <PackageReference Include="YamlDotNet" />
   </ItemGroup>
   <ItemGroup>

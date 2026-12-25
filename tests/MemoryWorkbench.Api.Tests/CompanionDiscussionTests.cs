@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using MemoryWorkbench.Api;
 using MemoryWorkbench.Persistence;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Xunit;
@@ -18,6 +19,44 @@ public sealed partial class CompanionAccessTests
     private const string DiscussionRevisionsPath = "/api/discussions/revisions";
     private const string DiscussionRecallPath = "/api/discussions/recall";
     private const string OtherDiscussionToken = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+
+    [Fact]
+    public async Task Startup_recall_failure_is_sanitized_and_does_not_prevent_serving_requests()
+    {
+        await using var app = new CompanionApp(configureSettings: settings =>
+            settings["DiscussionRecall:WarmAtStartup"] = "true");
+        await using var failing = app.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            services.AddScoped<DiscussionRepository>(_ => throw new InvalidOperationException("private-storage-detail"))));
+        using var client = failing.CreateClient();
+        using var health = await client.GetAsync("/health");
+        var body = await health.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("private-storage-detail", body, StringComparison.Ordinal);
+        using var report = JsonDocument.Parse(body);
+        Assert.Equal("failed", report.RootElement.GetProperty("recallWarmupAtStartup").GetString());
+    }
+
+    [PostgreSqlFact]
+    public async Task First_recall_after_restricted_restart_returns_the_surviving_revision()
+    {
+        var request = SyntheticDiscussion("restart-" + Guid.NewGuid().ToString("N"));
+        await using (var writer = new CompanionApp(project: request.Project))
+        {
+            using var client = AuthorizedClient(writer);
+            Assert.Equal(1, (await SubmitDiscussion(client, request)).Revision);
+        }
+
+        await using var restarted = new CompanionApp(project: request.Project,
+            configureSettings: settings => settings.Remove("DiscussionRecall:WarmAtStartup"));
+        using var reader = AuthorizedClient(restarted);
+        var result = await RecallDiscussion(reader, new RecallRequest(request.Project, "offline queue", 1));
+        var item = Assert.Single(result.Items);
+        Assert.Equal(request.ThreadId, item.ThreadId);
+        Assert.Equal(1, item.Revision);
+        Assert.Equal(request.Summary, item.Summary);
+        using var health = await reader.GetAsync("/health");
+        var report = await health.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("succeeded", report.GetProperty("recallWarmupAtStartup").GetString());
+    }
 
     [PostgreSqlFact]
     public async Task Discussion_fixture_roundtrips_and_only_current_revisions_are_recalled()

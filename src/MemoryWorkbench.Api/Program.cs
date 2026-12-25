@@ -82,17 +82,17 @@ app.UseStaticFiles();
 app.UseAntiforgery();
 app.MapGet("/api/antiforgery", (Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, HttpContext context) =>
     Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
-var recallInitializationFailed = false;
+// Historical only. The worker health check continues to determine current readiness.
+var recallWarmupAtStartup = "skipped";
 app.MapHealthChecks("/health", new HealthCheckOptions
 {
     ResponseWriter = (context, report) =>
     {
-        return context.Response.WriteAsJsonAsync(new
-        {
-            status = report.Status == HealthStatus.Healthy ? "ready" : "unavailable",
-            backgroundWorker = report.Entries["backgroundWorker"].Status.ToString(),
-            recallInitializationFailed
-        });
+        var status = report.Status == HealthStatus.Healthy ? "ready" : "unavailable";
+        var backgroundWorker = report.Entries["backgroundWorker"].Status.ToString();
+        return companionAccess.Restricted
+            ? context.Response.WriteAsJsonAsync(new { status, backgroundWorker, recallWarmupAtStartup })
+            : context.Response.WriteAsJsonAsync(new { status, backgroundWorker });
     }
 });
 app.MapMcp("/mcp");
@@ -622,18 +622,20 @@ app.MapPost("/api/candidates/review", async (
     catch (SourcePreviouslyDeletedException) { return Results.StatusCode(StatusCodes.Status410Gone); }
 });
 
-if (companionAccess.Restricted)
+if (companionAccess.Restricted && app.Configuration.GetValue("DiscussionRecall:WarmAtStartup", true))
 {
-    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-    await using var scope = app.Services.CreateAsyncScope();
     try
     {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await using var scope = app.Services.CreateAsyncScope();
         await scope.ServiceProvider.GetRequiredService<DiscussionRepository>().WarmRecallAsync(timeout.Token);
+        recallWarmupAtStartup = "succeeded";
     }
-    catch (Exception ex) when (ex is Npgsql.NpgsqlException or Marten.Exceptions.MartenSchemaException
-        or TimeoutException or OperationCanceledException)
+    catch (Exception ex) when (ex is not OutOfMemoryException)
     {
-        recallInitializationFailed = true;
+        // Optional optimization. Marten can wrap storage failures and cancellation.
+        // Never log exception details, which may contain database or discussion data.
+        recallWarmupAtStartup = "failed";
         app.Logger.LogWarning("Discussion recall initialization failed.");
     }
 }
