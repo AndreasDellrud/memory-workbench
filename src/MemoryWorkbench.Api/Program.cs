@@ -82,13 +82,18 @@ app.UseStaticFiles();
 app.UseAntiforgery();
 app.MapGet("/api/antiforgery", (Microsoft.AspNetCore.Antiforgery.IAntiforgery antiforgery, HttpContext context) =>
     Results.Ok(new { token = antiforgery.GetAndStoreTokens(context).RequestToken }));
+var recallInitializationFailed = false;
 app.MapHealthChecks("/health", new HealthCheckOptions
 {
-    ResponseWriter = (context, report) => context.Response.WriteAsJsonAsync(new
+    ResponseWriter = (context, report) =>
     {
-        status = report.Status == HealthStatus.Healthy ? "ready" : "unavailable",
-        backgroundWorker = report.Entries["backgroundWorker"].Status.ToString()
-    })
+        return context.Response.WriteAsJsonAsync(new
+        {
+            status = report.Status == HealthStatus.Healthy ? "ready" : "unavailable",
+            backgroundWorker = report.Entries["backgroundWorker"].Status.ToString(),
+            recallInitializationFailed
+        });
+    }
 });
 app.MapMcp("/mcp");
 app.MapMemoryInspection();
@@ -616,6 +621,22 @@ app.MapPost("/api/candidates/review", async (
     catch (SourceCatalogueIncompleteException exception) { return Results.Conflict(new { error = exception.Message }); }
     catch (SourcePreviouslyDeletedException) { return Results.StatusCode(StatusCodes.Status410Gone); }
 });
+
+if (companionAccess.Restricted)
+{
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    await using var scope = app.Services.CreateAsyncScope();
+    try
+    {
+        await scope.ServiceProvider.GetRequiredService<DiscussionRepository>().WarmRecallAsync(timeout.Token);
+    }
+    catch (Exception ex) when (ex is Npgsql.NpgsqlException or Marten.Exceptions.MartenSchemaException
+        or TimeoutException or OperationCanceledException)
+    {
+        recallInitializationFailed = true;
+        app.Logger.LogWarning("Discussion recall initialization failed.");
+    }
+}
 
 app.Run();
 
