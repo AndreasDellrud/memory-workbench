@@ -60,6 +60,7 @@ internal static class MemoryInspectionEndpoints
         AgentMemoryRecord memory, RetrievalStatistics? statistics, JsonSerializerOptions options)
     {
         var item = JsonSerializer.SerializeToNode(memory, options)!.AsObject();
+        item["revision"] = OwnerFactIndex.Revision(memory);
         item["retrievalCount"] = statistics?.RetrievalCount ?? 0;
         item["lastRetrievedAtUtc"] = statistics?.LastRetrievedAtUtc;
         return item;

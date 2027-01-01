@@ -339,7 +339,16 @@ current context is absent. An expired superseded claim remains superseded; it
 is not relabeled stale. The query must contain only one `project` or `scope` parameter.
 The default read is exact. Only the explicit HTTP option below follows configured project links.
 
-Optional `query` accepts 1–200 printable characters and ranks matching memories within the exact scope, with a case-insensitive substring fallback for identifiers. Optional `limit` accepts 1–50. Filter using 1–5 `tag` values, either repeated (`?project=example&tag=aspire&tag=network`) or comma-separated; all requested tags must match. Tags are trimmed, lowercased and deduplicated, and normalized values must match `^[a-z0-9][a-z0-9._-]{0,31}$`. Query or tags returns matching memories only; limit alone preserves candidate findings. With a limit but no query, memories are ordered newest first. Abstention on a focused request means no matching current memory, not necessarily an empty scope. `totalAvailableCount` counts eligible matching memories across buckets and `truncated` indicates that the limit omitted memories.
+[Local owner decisions](owner-correction.md) take precedence over conflicting
+claims, including reviewed imports. The reader authorizes the full scope and
+resolves precedence before filtering or limiting. A dated transition retains
+the predecessor in `supersededMemories` with `effectiveUntilUtc`. A false
+attribution stays in the operator audit only. Withdrawal removes the chain
+from recall. Matching claims remain protected across new sources and IDs.
+Unrelated claims retain normal admission. Discussion recall also checks this
+boundary before returning summaries. Each ancestor applies its own decisions.
+
+Optional `query` accepts 1–200 printable characters and ranks matching memories within the exact scope, with a case-insensitive substring fallback for identifiers. Optional `limit` accepts 1–50. Filter using 1–5 `tag` values, either repeated (`?project=example&tag=aspire&tag=network`) or comma-separated; all requested tags must match. Tags are trimmed, lowercased and deduplicated, and normalized values must match `^[a-z0-9][a-z0-9._-]{0,31}$`. Query or tags returns matching memories only; limit alone preserves candidate findings. Matching active owner corrections rank first. With a limit but no query, the remaining memories are ordered newest first. Abstention on a focused request means no matching current memory, not necessarily an empty scope. `totalAvailableCount` counts eligible matching memories across buckets and `truncated` indicates that the limit omitted memories.
 
 The restricted query reads at most 101 candidates and 101 memories before
 checking the combined count. This scope-wide count cap and source/reference authorization are applied before query, tag, or limit filters, so filtering cannot bypass them. If that count exceeds 100, it returns a bodyless
@@ -405,7 +414,8 @@ Accepts a JSON `AgentMemorySubmission` with required fields `SubmissionId`,
 `SourceType`, `SourceId`, and `Locator`. Optional fields are `ScopeKind` (`Project` or `Owner`,
 validated against `Project` when present), `Sha256` on
 evidence, `Uncertainty`, `RelatedMemoryId`, `VerificationOutcome`, and
-`ValidUntilUtc`, and `Tags` (0–5 normalized tags). Enum values use their string names. The submission scope,
+`ValidUntilUtc`, and `Tags` (0–5 normalized tags). Optional `FactKey` is a single normalized slug.
+It can identify a conflict but cannot authorize a fact. Enum values use their string names. The submission scope,
 caller and evidence source must match the grant. Owner/personal scope submissions
 remain `AgentObservation` / `Unverified` and never establish owner authority,
 inferred preferences, instructions, or permissions. A stable submission ID with

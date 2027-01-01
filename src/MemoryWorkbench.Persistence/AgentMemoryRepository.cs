@@ -20,7 +20,11 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         {
             var originalTags = await GetOriginalSubmissionTagsAsync(session, existing, cancellationToken);
 
-            if (!SameSubmission(existing, memory, originalTags))
+            var changedLink = await session.Query<MemoryHistoryEntry>()
+                .Where(entry => entry.MemoryId == existing.Id && entry.OriginalRelationshipDigest != null)
+                .OrderBy(entry => entry.AtUtc).ThenBy(entry => entry.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (!SameSubmission(existing, memory, originalTags, changedLink?.OriginalRelationshipDigest))
             {
                 throw new MemorySubmissionConflictException(submission.SubmissionId);
             }
@@ -82,7 +86,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
 
     public async Task<(IReadOnlyList<KnowledgeCandidate> Candidates,
         IReadOnlyList<AgentMemoryRecord> Memories, IReadOnlyList<AgentMemoryRecord> Matches)> GetRankedSnapshotAsync(
-        string project, string? query, IReadOnlyList<string> tags, int recordCap, CancellationToken cancellationToken)
+        string project, string? query, IReadOnlyList<string> tags, int? recordCap, CancellationToken cancellationToken)
     {
         var scope = MemoryScope.Parse(project);
         await using var session = store.LightweightSession(new Marten.Services.SessionOptions
@@ -95,6 +99,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         var memories = await GetForProjectAsync(session, scope.Key, cancellationToken, recordCap + 1);
         var matches = candidates.Count + memories.Count > recordCap
             ? []
+            : query is null && tags.Count == 0 ? memories
             : await SearchForProjectAsync(session, scope.Key, query, tags, cancellationToken);
         return (candidates, memories, matches);
     }
@@ -250,6 +255,9 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                     transition.Reason,
                     completedRun.CompletedAtUtc) with
                 {
+                    // Preserve retry identity without exposing the original link in recall.
+                    OriginalRelationshipDigest = transition.Before.RelatedMemoryId == transition.After.RelatedMemoryId
+                        ? null : RelationshipDigest(transition.Before),
                     AddedTags = transition.TagAdvisorIdentity is null ? null : transition.After.Tags
                 });
             }
@@ -404,6 +412,17 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         return audit;
     }
 
+    internal static async Task LockOwnerPublicationAsync(
+        IDocumentSession session, string project, CancellationToken cancellationToken, bool shared = false)
+    {
+        await using var command = session.Connection.CreateCommand();
+        command.CommandText = shared
+            ? "select pg_advisory_xact_lock_shared(hashtextextended(@scope, 0))"
+            : "select pg_advisory_xact_lock(hashtextextended(@scope, 0))";
+        command.Parameters.AddWithValue("scope", "memory-workbench:owner-publication:" + project);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     public async Task<AgentMemoryRecord> ApplyOwnerCorrectionAsync(
         OwnerMemoryCorrection correction,
         DateTimeOffset correctedAtUtc,
@@ -412,10 +431,19 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         var ownerCorrection = AgentMemoryFactory.CreateOwnerCorrection(correction, correctedAtUtc);
         await using var session = store.LightweightSession();
         await AcceptedWorkRepository.BeginCaptureAsync(session, cancellationToken);
+        await LockOwnerPublicationAsync(session, ownerCorrection.Project, cancellationToken);
         var existing = await session.LoadAsync<AgentMemoryRecord>(ownerCorrection.Id, cancellationToken);
+        var records = await GetForProjectAsync(session, ownerCorrection.Project, cancellationToken, null);
+        var facts = new OwnerFactIndex(records);
+        if (existing?.Decision?.Disposition != FactDisposition.Forget
+            && (facts.IsForgotten(correction.TargetMemoryId) || facts.IsForgotten(ownerCorrection.Id)))
+            throw new ForgottenMemoryException();
         if (existing is not null)
         {
-            if (!SameSubmission(existing, ownerCorrection, existing.Tags))
+            var history = await session.LoadAsync<MemoryHistoryEntry>($"{existing.Id}:owner-correction", cancellationToken);
+            if (!SameSubmission(existing, ownerCorrection, existing.Tags)
+                || history?.Reason != correction.Reason.Trim()
+                || existing.Decision?.RequestDigest != correction.Decision?.RequestDigest)
             {
                 throw new MemorySubmissionConflictException(correction.SubmissionId);
             }
@@ -431,32 +459,69 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         }
 
         if (target.Lifecycle == MemoryLifecycle.Superseded || target.SupersededByMemoryId is not null
-            || target.Kind == AgentMemoryKind.Observation && target.Lifecycle == MemoryLifecycle.Excluded)
+            || target.Lifecycle == MemoryLifecycle.Excluded)
         {
             throw new StaleMemoryCorrectionException(target.Id, target.SupersededByMemoryId);
+        }
+
+        if (correction.Decision is { } decision)
+        {
+            if (records.Any(record => record.Decision?.Disposition == FactDisposition.Forget
+                    && record.FactKey == decision.FactKey))
+                throw new ForgottenMemoryException();
+            if (decision.ExpectedRevision != OwnerFactIndex.Revision(target)
+                || target.Lifecycle != MemoryLifecycle.Active
+                || target.ValidUntilUtc <= correctedAtUtc
+                || target.Kind is not (AgentMemoryKind.Observation or AgentMemoryKind.ReportedOutcome or AgentMemoryKind.Correction)
+                || facts.Blocks(target)
+                || OwnerFactIndex.ConflictsWithOtherFact(records, ownerCorrection, target)
+                || target.Decision is { } binding && binding.FactKey != decision.FactKey
+                || records.Any(record => record.Id != target.Id && record.Authority == MemoryAuthority.OwnerCorrection
+                    && record.FactKey == decision.FactKey && record.Lifecycle == MemoryLifecycle.Active))
+                throw new StaleMemoryCorrectionException(target.Id, target.SupersededByMemoryId);
+            if (decision.EffectiveAtUtc > correctedAtUtc
+                || decision.Disposition == FactDisposition.Transition && target.ValidUntilUtc < decision.EffectiveAtUtc
+                || target.Decision is { } prior && decision.EffectiveAtUtc <= prior.EffectiveAtUtc)
+                throw new ArgumentException("Effective time must be newer than the prior decision and no later than recording.");
+            if (decision.Disposition != FactDisposition.Forget
+                && (OwnerFactIndex.ReusesEvidence(records, target, ownerCorrection.Evidence)
+                    || AgentMemoryFactory.CanonicalText(target.Text) == AgentMemoryFactory.CanonicalText(ownerCorrection.Text)))
+                throw new ArgumentException("A replacement requires distinct evidence and changed content.");
         }
 
         var superseded = target with
         {
             Lifecycle = MemoryLifecycle.Superseded,
+            PriorDisposition = correction.Decision?.Disposition,
+            EffectiveUntilUtc = correction.Decision?.Disposition == FactDisposition.Transition
+                ? correction.Decision.EffectiveAtUtc : null,
             SupersededByMemoryId = ownerCorrection.Id
         };
-        session.Store(superseded);
-        session.Store(ownerCorrection);
-        session.Store(History(
+        session.Update(superseded);
+        session.Insert(ownerCorrection);
+        var after = new OwnerFactIndex(records.Select(item => item.Id == target.Id ? superseded : item)
+            .Append(ownerCorrection));
+        foreach (var retained in after.RebindDuplicates(records, facts, correctedAtUtc))
+        {
+            session.Update(retained);
+            session.Insert(History($"{ownerCorrection.Id}:duplicate:{retained.Id}", retained, null,
+                "Curator", "DuplicateRebound", "Independent evidence retained after a shared locator was bound.",
+                correctedAtUtc));
+        }
+        session.Insert(History(
             $"{ownerCorrection.Id}:owner-correction",
             ownerCorrection,
             null,
             correction.OwnerIdentity.Trim(),
-            "OwnerCorrection",
+            correction.Decision?.Disposition.ToString() ?? "OwnerCorrection",
             correction.Reason.Trim(),
             correctedAtUtc));
-        session.Store(History(
+        session.Insert(History(
             $"{ownerCorrection.Id}:superseded:{target.Id}",
             superseded,
             null,
             correction.OwnerIdentity.Trim(),
-            "SupersededByOwnerCorrection",
+            correction.Decision?.Disposition.ToString() ?? "SupersededByOwnerCorrection",
             correction.Reason.Trim(),
             correctedAtUtc));
         await session.SaveChangesAsync(cancellationToken);
@@ -483,17 +548,22 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
             Verification = memory.Verification
         };
 
-    private static bool SameSubmission(AgentMemoryRecord left, AgentMemoryRecord right, string[] originalTags) =>
+    private static string RelationshipDigest(AgentMemoryRecord record) =>
+        OwnerFactIndex.Digest(System.Text.Json.JsonSerializer.Serialize(record.RelatedMemoryId));
+
+    private static bool SameSubmission(AgentMemoryRecord left, AgentMemoryRecord right, string[] originalTags,
+        string? originalRelationshipDigest = null) =>
         string.Equals(left.SubmissionId, right.SubmissionId, StringComparison.Ordinal)
         && string.Equals(left.Project, right.Project, StringComparison.Ordinal)
         && string.Equals(left.Text, right.Text, StringComparison.Ordinal)
         && string.Equals(left.SubmittedBy, right.SubmittedBy, StringComparison.Ordinal)
         && left.Kind == right.Kind
         && left.Authority == right.Authority
+        && left.FactKey == right.FactKey
         && Equals(left.Evidence, right.Evidence)
         && originalTags.SequenceEqual(right.Tags, StringComparer.Ordinal)
         && string.Equals(left.Uncertainty, right.Uncertainty, StringComparison.Ordinal)
-        && string.Equals(left.RelatedMemoryId, right.RelatedMemoryId, StringComparison.Ordinal)
+        && (originalRelationshipDigest ?? RelationshipDigest(left)) == RelationshipDigest(right)
         && left.VerificationOutcome == right.VerificationOutcome
         && left.ValidUntilUtc == right.ValidUntilUtc;
 
@@ -519,3 +589,5 @@ public sealed class StaleMemoryCorrectionException(string memoryId, string? succ
         : $"Memory '{memoryId}' was already superseded by '{successorMemoryId}'. Refresh before correcting current memory.");
 
 public sealed class MemoryScopeChangeConflictException(string message) : Exception(message);
+
+public sealed class ForgottenMemoryException() : Exception("The owner withdrew this fact.");

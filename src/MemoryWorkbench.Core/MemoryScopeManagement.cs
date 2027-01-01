@@ -54,6 +54,7 @@ public sealed class MemoryScopeChange
         && candidate.Authority == MemoryAuthority.AgentObservation
         && IsCurrentObservation(candidate, now)
         && candidate.SubmissionId == source.SubmissionId
+        && candidate.FactKey == source.FactKey
         && candidate.Text == source.Text
         && candidate.SubmittedBy == source.SubmittedBy
         && candidate.Evidence == source.Evidence

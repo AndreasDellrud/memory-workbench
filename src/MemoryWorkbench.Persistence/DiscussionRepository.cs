@@ -1,4 +1,5 @@
 using Marten;
+using MemoryWorkbench.Core;
 using Npgsql;
 
 namespace MemoryWorkbench.Persistence;
@@ -250,6 +251,17 @@ public sealed class DiscussionRepository(
     public async Task WarmRecallAsync(CancellationToken cancellationToken)
     {
         await RecallCurrentAsync("", "warmup", 1, [], cancellationToken);
+        // Exercise the publication transaction before the first timed request.
+        // Empty identifiers cannot be submitted. No result is published or cached.
+        await using var session = store.LightweightSession();
+        await session.BeginTransactionAsync(cancellationToken);
+        var key = ThreadKey("", "");
+        if (!await TryLockForPublicationAsync(session, key, cancellationToken))
+            throw new InvalidOperationException("Discussion recall warmup could not acquire its thread lock.");
+        await AgentMemoryRepository.LockOwnerPublicationAsync(session, "", cancellationToken, shared: true);
+        await ReadOwnerFactsAsync(session.Connection, "", cancellationToken);
+        await session.LoadAsync<DiscussionThreadHead>(key, cancellationToken);
+        await session.LoadAsync<DiscussionRevision>("", cancellationToken);
     }
 
     private async Task<IReadOnlyList<DiscussionRecallItem>> RecallCurrentAsync(
@@ -311,7 +323,8 @@ public sealed class DiscussionRepository(
 
         await using var session = store.LightweightSession();
         await session.BeginTransactionAsync(cancellationToken);
-        var threadKeys = candidates.ToDictionary(item => item.ThreadId, item => ThreadKey(project, item.ThreadId),
+        var unique = candidates.DistinctBy(item => item.ThreadId, StringComparer.Ordinal).ToArray();
+        var threadKeys = unique.ToDictionary(item => item.ThreadId, item => ThreadKey(project, item.ThreadId),
             StringComparer.Ordinal);
         foreach (var key in threadKeys.Values.Order(StringComparer.Ordinal))
         {
@@ -322,15 +335,20 @@ public sealed class DiscussionRepository(
             }
         }
 
+        // Hold the exact scope through publication so a decision cannot
+        // commit between the final check and the write.
+        await AgentMemoryRepository.LockOwnerPublicationAsync(session, project, cancellationToken, shared: true);
+        var facts = await ReadOwnerFactsAsync(session.Connection, project, cancellationToken);
         var current = new List<DiscussionRecallItem>(candidates.Count);
-        foreach (var candidate in candidates)
+        foreach (var candidate in unique)
         {
             var head = await session.LoadAsync<DiscussionThreadHead>(threadKeys[candidate.ThreadId], cancellationToken);
             if (head is null || head.IsRetired)
                 continue;
 
             var revision = await LoadCurrentAsync(session, head, cancellationToken);
-            if (revision.Revision == candidate.Revision)
+            if (revision.Revision == candidate.Revision &&
+                !facts.Blocks(revision.Summary, revision.SourceId, revision.Locator))
                 current.Add(candidate);
         }
         await write(current, cancellationToken);
@@ -375,6 +393,9 @@ public sealed class DiscussionRepository(
         CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        // Offset pages and their owner exclusions must see the same ranked heads.
+        await using var snapshot = await connection.BeginTransactionAsync(
+            System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using var command = connection.CreateCommand();
         using var identifiers = new NpgsqlCommandBuilder();
         var schema = identifiers.QuoteIdentifier(store.Options.DatabaseSchemaName);
@@ -400,7 +421,7 @@ public sealed class DiscussionRepository(
             where @include_semantic or terms @@ keywords
             order by lexical_match desc, ts_rank_cd(terms, keywords) desc, updated_at desc,
                 data ->> 'ThreadId' collate "C"
-            limit @limit
+            limit @limit offset @offset
             """;
         command.Parameters.AddWithValue("project", project);
         command.Parameters.AddWithValue("query", query);
@@ -408,15 +429,62 @@ public sealed class DiscussionRepository(
         command.Parameters.AddWithValue("limit", embeddingProvider is null ? limit : Math.Max(limit, MaximumSemanticCandidates + 1));
         command.Parameters.AddWithValue("all_sources", allowedSourceIds is null);
         command.Parameters.AddWithValue("sources", allowedSourceIds ?? []);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        var offset = command.Parameters.AddWithValue("offset", 0);
+        var pageSize = (int)command.Parameters["limit"].Value!;
         var items = new List<RecallCandidate>();
-        while (await reader.ReadAsync(cancellationToken))
+        OwnerFactIndex? facts = null;
+        while (items.Count < pageSize)
         {
-            var item = new DiscussionRecallItem(reader.GetString(0), reader.GetInt32(1), reader.GetString(2),
-                reader.GetString(3), reader.GetString(4), reader.GetFieldValue<DateTimeOffset>(5), LexicalReason);
-            items.Add(new RecallCandidate(item, reader.GetBoolean(6)));
+            var page = new List<RecallCandidate>();
+            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            {
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    var item = new DiscussionRecallItem(reader.GetString(0), reader.GetInt32(1), reader.GetString(2),
+                        reader.GetString(3), reader.GetString(4), reader.GetFieldValue<DateTimeOffset>(5), LexicalReason);
+                    page.Add(new RecallCandidate(item, reader.GetBoolean(6)));
+                }
+            }
+            if (page.Count == 0) break;
+            facts ??= await ReadOwnerFactsAsync(connection, project, cancellationToken);
+            items.AddRange(page.Where(candidate => !facts.Blocks(candidate.Item.Summary,
+                candidate.Item.SourceId, candidate.Item.Locator)));
+            if (page.Count < pageSize) break;
+            offset.Value = (int)offset.Value! + page.Count;
         }
         return items;
+    }
+
+    private async Task<OwnerFactIndex> ReadOwnerFactsAsync(
+        NpgsqlConnection connection, string project, CancellationToken cancellationToken)
+    {
+        // Avoid loading ordinary observations unless this scope has owner decisions.
+        // Replay chains can include records outside the direct owner targets.
+        using var identifiers = new NpgsqlCommandBuilder();
+        var table = identifiers.QuoteIdentifier(store.Options.DatabaseSchemaName) + ".mt_doc_agentmemoryrecord";
+        await using var command = connection.CreateCommand();
+        command.CommandText = "select to_regclass(@table) is not null";
+        command.Parameters.AddWithValue("table", table);
+        if (await command.ExecuteScalarAsync(cancellationToken) is false)
+            return new OwnerFactIndex([]);
+
+        command.CommandText = $$"""
+            select data from {{table}}
+            where data ->> 'Project' collate "C" = @project
+                and exists (
+                    select 1 from {{table}}
+                    where data ->> 'Project' collate "C" = @project
+                        and data ->> 'Authority' = @authority
+                )
+            """;
+        command.Parameters.AddWithValue("project", project);
+        command.Parameters.AddWithValue("authority", ((int)MemoryAuthority.OwnerCorrection).ToString(
+            System.Globalization.CultureInfo.InvariantCulture));
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        var records = new List<AgentMemoryRecord>();
+        while (await rows.ReadAsync(cancellationToken))
+            records.Add(System.Text.Json.JsonSerializer.Deserialize<AgentMemoryRecord>(rows.GetString(0))!);
+        return new OwnerFactIndex(records);
     }
 
     private static IReadOnlyList<DiscussionRecallItem> LexicalMatches(IEnumerable<RecallCandidate> candidates, int limit) =>

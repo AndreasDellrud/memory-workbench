@@ -52,9 +52,11 @@ public sealed class ProjectContextComposer
         IReadOnlyList<KnowledgeCandidate> candidates,
         IReadOnlyList<AgentMemoryRecord> memories,
         int? limit = null,
-        bool filtered = false)
+        bool filtered = false,
+        IReadOnlyList<AgentMemoryRecord>? snapshot = null)
     {
         var scope = MemoryScope.Parse(project);
+        var facts = new OwnerFactIndex((snapshot ?? memories).Where(memory => memory.Project == scope.Key));
 
         var accepted = candidates
             .Where(candidate => string.Equals(candidate.Project, scope.Key, StringComparison.Ordinal))
@@ -62,6 +64,7 @@ public sealed class ProjectContextComposer
             .ToArray();
         var acceptedIds = accepted.Select(candidate => candidate.Id).ToHashSet(StringComparer.Ordinal);
 
+        accepted = accepted.Where(candidate => !facts.Blocks(candidate)).ToArray();
         var claims = accepted.Where(candidate => IsClaim(candidate.Category)).ToArray();
         var superseded = claims.Where(candidate => IsSuperseded(candidate, acceptedIds)).ToArray();
         var supersededIds = superseded.Select(candidate => candidate.Id).ToHashSet(StringComparer.Ordinal);
@@ -70,10 +73,16 @@ public sealed class ProjectContextComposer
         var questions = accepted.Where(candidate => candidate.Category == CandidateCategory.OpenQuestion).ToArray();
         var coordination = accepted.Where(candidate => IsCoordination(candidate.Category)).ToArray();
         var untrusted = accepted.Where(candidate => candidate.Category == CandidateCategory.UntrustedSourceContent).ToArray();
+        var now = _timeProvider.GetUtcNow();
         var scopedMemories = memories
             .Where(memory => string.Equals(memory.Project, scope.Key, StringComparison.Ordinal))
+            .Where(memory => !facts.IsHidden(memory.Id))
+            .Where(memory => memory.Lifecycle == MemoryLifecycle.Superseded
+                ? facts.IsHistoricalTarget(memory.Id) || !facts.Blocks(memory)
+                : !facts.Blocks(memory))
+            .OrderByDescending(memory => memory.Authority == MemoryAuthority.OwnerCorrection
+                && memory.Lifecycle == MemoryLifecycle.Active && !IsExpired(memory, now))
             .ToArray();
-        var now = _timeProvider.GetUtcNow();
         var currentMemories = scopedMemories
             .Where(memory => memory.Lifecycle == MemoryLifecycle.Active)
             .Where(memory => !IsExpired(memory, now))

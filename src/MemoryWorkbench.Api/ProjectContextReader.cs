@@ -21,7 +21,6 @@ public sealed record ProjectContextReadResult(
 
 /// <summary>Shared retrieval boundary for REST and MCP; a denied read never becomes abstention.</summary>
 public sealed class ProjectContextReader(
-    WorkbenchRepository repository,
     AgentMemoryRepository memoryRepository,
     ProjectContextComposer composer,
     RetrievalStatisticsWorker statistics,
@@ -126,42 +125,18 @@ public sealed class ProjectContextReader(
         // A scope over the cap cannot be fully authorized. Expanded reads treat it as denied
         // so the cap cannot reveal the size of an otherwise inaccessible scope.
         var overflow = expanded ? StatusCodes.Status403Forbidden : StatusCodes.Status413PayloadTooLarge;
-        int recordCount;
-        bool? scopeExists = null;
-        IReadOnlyList<KnowledgeCandidate> candidates = [];
-        IReadOnlyList<AgentMemoryRecord> memories;
-        if (grant is null && filtered)
-        {
-            memories = await memoryRepository.SearchForProjectAsync(scope!.Key, query?.Trim(), normalizedTags, cancellationToken);
-            recordCount = memories.Count;
-        }
-        else if (grant is not null && filtered)
-        {
-            var snapshot = await memoryRepository.GetRankedSnapshotAsync(scope!.Key, query?.Trim(), normalizedTags,
-                CompanionAccess.MaximumContextRecords, cancellationToken);
-            recordCount = snapshot.Candidates.Count + snapshot.Memories.Count;
-            if (recordCount > CompanionAccess.MaximumContextRecords)
-                return new(overflow);
-            if (!CompanionAccess.AllowsContext(grant, scope.Key, snapshot.Candidates, snapshot.Memories))
-                return new(StatusCodes.Status403Forbidden);
-
-            scopeExists = recordCount > 0;
-            memories = snapshot.Matches;
-        }
-        else
-        {
-            int? recordCap = grant is null ? null : CompanionAccess.MaximumContextRecords + 1;
-            var candidatesTask = repository.GetCandidatesForProjectAsync(scope!.Key, cancellationToken, recordCap);
-            var memoriesTask = memoryRepository.GetForProjectAsync(scope.Key, cancellationToken, recordCap);
-            await Task.WhenAll(candidatesTask, memoriesTask);
-            candidates = await candidatesTask;
-            memories = await memoriesTask;
-            recordCount = candidates.Count + memories.Count;
-            if (grant is not null && recordCount > CompanionAccess.MaximumContextRecords)
-                return new(overflow);
-            if (grant is not null && !CompanionAccess.AllowsContext(grant, scope.Key, candidates, memories))
-                return new(StatusCodes.Status403Forbidden);
-        }
+        // Authorize and resolve precedence against the same snapshot, including
+        // owner decisions that the query, tag filter or limit would exclude.
+        var snapshot = await memoryRepository.GetRankedSnapshotAsync(scope!.Key, query?.Trim(), normalizedTags,
+            grant is null ? null : CompanionAccess.MaximumContextRecords, cancellationToken);
+        var recordCount = snapshot.Candidates.Count + snapshot.Memories.Count;
+        if (grant is not null && recordCount > CompanionAccess.MaximumContextRecords)
+            return new(overflow);
+        if (grant is not null && !CompanionAccess.AllowsContext(grant, scope.Key, snapshot.Candidates, snapshot.Memories))
+            return new(StatusCodes.Status403Forbidden);
+        var scopeExists = recordCount > 0;
+        var candidates = filtered ? [] : snapshot.Candidates;
+        var memories = snapshot.Matches;
 
         if (!filtered && limit.HasValue)
         {
@@ -169,7 +144,7 @@ public sealed class ProjectContextReader(
                 .ThenBy(memory => memory.Id, StringComparer.Ordinal).ToArray();
         }
 
-        var context = composer.Compose(scope.Key, candidates, memories, remaining, filtered);
+        var context = composer.Compose(scope.Key, candidates, memories, remaining, filtered, snapshot.Memories);
         var bytes = expanded ? null : JsonSerializer.SerializeToUtf8Bytes(context, jsonOptions.Value.SerializerOptions);
         if (grant is not null && bytes?.Length > CompanionAccess.MaximumContextBytes)
             return new(StatusCodes.Status413PayloadTooLarge);
@@ -181,8 +156,7 @@ public sealed class ProjectContextReader(
             {
                 (true, _, _, _) => RetrievalAbstention.MemoryLimit,
                 (false, false, _, _) or (false, true, false, _) => RetrievalAbstention.EmptyScope,
-                (false, true, true, _) or (false, true, _, > 0) => RetrievalAbstention.EmptyFilter,
-                _ => RetrievalAbstention.CheckScope
+                _ => RetrievalAbstention.EmptyFilter
             };
         }
 

@@ -147,6 +147,11 @@ public sealed class MemoryMaintenancePlanner
         var semanticByPendingId = semanticAssessments
             .GroupBy(assessment => assessment.PendingMemoryId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
+        var ownerFacts = new OwnerFactIndex(records.Where(record => record.Project == command.Project),
+            includeReplays: true, pendingAdvice: semanticByPendingId);
+        static bool Compatible(AgentMemoryRecord incoming, AgentMemoryRecord retained) =>
+            incoming.FactKey == retained.FactKey && incoming.RelatedMemoryId == retained.RelatedMemoryId;
+
         var proposalsById = IndexTagProposals(tagProposals);
         var eligible = CuratorCandidates(command, records).ToArray();
         var transitions = new List<MemoryRecordTransition>();
@@ -175,18 +180,38 @@ public sealed class MemoryMaintenancePlanner
                 };
                 reason = "The submitting agent's explicit validity window has elapsed.";
             }
+            else if (ownerFacts.Blocks(record)
+                || semanticByPendingId.TryGetValue(record.Id, out var advice)
+                    && advice.Relation != SemanticCuratorRelation.Distinct
+                    && advice.TargetMemoryId is { } advisedId
+                    && working.TryGetValue(advisedId, out var advised)
+                    && advised.Project == command.Project
+                    && (ownerFacts.Blocks(advised) || ownerFacts.IsProtected(advisedId)
+                        && (record.Kind != AgentMemoryKind.Observation
+                            || advised.Lifecycle is not (MemoryLifecycle.Active or MemoryLifecycle.Disputed))))
+            {
+                updated = record with
+                {
+                    Lifecycle = MemoryLifecycle.Disputed,
+                    RelatedMemoryId = record.RelatedMemoryId is not null || ownerFacts.Blocks(record) ? record.RelatedMemoryId
+                        : semanticByPendingId[record.Id].TargetMemoryId,
+                    LastCuratorRunId = command.RunId
+                };
+                reason = "Agent evidence cannot supersede an owner correction or reopen a protected fact.";
+            }
             else if (record.Kind == AgentMemoryKind.Correction)
             {
                 (updated, reason) = CurateCorrection(record, command, working, transitions);
             }
             else
             {
-                var duplicate = working.Values
+                var duplicate = ownerFacts.IsProtected(record.Id) ? null : working.Values
                     .Where(candidate => candidate.Id != record.Id)
                     .Where(candidate => string.Equals(candidate.Project, record.Project, StringComparison.Ordinal))
                     .Where(candidate => candidate.Kind == record.Kind)
                     .Where(candidate => candidate.Lifecycle is MemoryLifecycle.Active or MemoryLifecycle.Disputed)
-                    .FirstOrDefault(candidate => IsDuplicate(record, candidate));
+                    .FirstOrDefault(candidate => Compatible(record, candidate)
+                        && IsDuplicate(record, candidate) && !ownerFacts.Blocks(candidate));
 
                 if (duplicate is not null)
                 {
@@ -200,6 +225,9 @@ public sealed class MemoryMaintenancePlanner
                 }
                 else if (record.Kind == AgentMemoryKind.Observation
                     && semanticByPendingId.TryGetValue(record.Id, out var semantic)
+                    && (semantic.Relation != SemanticCuratorRelation.SemanticDuplicate
+                        || semantic.TargetMemoryId is { } id && working.TryGetValue(id, out var retained)
+                            && (retained.Authority == MemoryAuthority.OwnerCorrection || Compatible(record, retained)))
                     && TryCurateSemanticObservation(record, semantic, command, working, transitions, out var semanticUpdated, out var semanticReason))
                 {
                     updated = semanticUpdated;
@@ -215,6 +243,12 @@ public sealed class MemoryMaintenancePlanner
                     reason = "Retained with its submitted authority and uncertainty; retention is not verification.";
                 }
             }
+
+            // The advice map lasts only for this batch. Persist the decision
+            // independently of both submitted links and duplicate lineage.
+            if (record.Lifecycle == MemoryLifecycle.Pending && ownerFacts.IsProtected(record.Id)
+                && record.Authority != MemoryAuthority.OwnerCorrection)
+                updated = updated with { IsProtectedReplay = true };
 
             var transition = new MemoryRecordTransition(record, updated, reason);
             if (record.Lifecycle == MemoryLifecycle.Pending && CanReceiveTags(record)
@@ -334,6 +368,17 @@ public sealed class MemoryMaintenancePlanner
             || target.Kind is not (AgentMemoryKind.Observation or AgentMemoryKind.Correction))
         {
             return false;
+        }
+
+        if (record.RelatedMemoryId is { } submitted && submitted != target.Id)
+        {
+            updated = record with
+            {
+                Lifecycle = MemoryLifecycle.Disputed,
+                LastCuratorRunId = command.RunId
+            };
+            reason = "Semantic advice conflicts with the submitted relationship.";
+            return true;
         }
 
         var detail = string.IsNullOrWhiteSpace(assessment.Rationale)
@@ -703,6 +748,7 @@ public sealed class MemoryMaintenancePlanner
             .ToHashSet(StringComparer.Ordinal);
         var unexaminedClaims = records
             .Where(record => string.Equals(record.Project, command.Project, StringComparison.Ordinal))
+            .Where(record => record.Authority != MemoryAuthority.OwnerCorrection)
             .Where(IsRetrievableClaim)
             .Where(record => record.LastVerifierRunId is null)
             .Where(record => !reportedTargetIds.Contains(record.Id))
