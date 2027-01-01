@@ -9,6 +9,51 @@ public sealed class MemoryMaintenanceTests
     private readonly MemoryMaintenancePlanner _planner = new();
 
     [Fact]
+    public void Reverse_replay_chain_traverses_mixed_links_once_without_binding_its_sources()
+    {
+        var root = Memory("root", AgentMemoryKind.Correction) with { Authority = MemoryAuthority.OwnerCorrection };
+        var seed = Memory("0", AgentMemoryKind.Observation) with { Uncertainty = "  TEXT  for root " };
+        var chain = Enumerable.Range(1, 10000).Reverse().Select(i =>
+        {
+            var child = Memory(i.ToString(), AgentMemoryKind.Observation);
+            return i % 2 == 0 ? child with { RelatedMemoryId = (i - 1).ToString() }
+                : child with { DuplicateOfMemoryId = (i - 1).ToString() };
+        }).ToArray();
+        var facts = new OwnerFactIndex([.. chain, seed, root]);
+        Assert.True(facts.Blocks(seed));
+        Assert.All(chain, item => Assert.True(facts.IsProtected(item.Id)));
+        Assert.False(facts.Blocks(chain[0] with { RelatedMemoryId = null }));
+        Assert.False(facts.Blocks(seed with { Uncertainty = "An unrelated caveat." }));
+    }
+
+    [Fact]
+    public void Cancellation_interrupts_index_construction_before_reading_the_remaining_ledger()
+    {
+        using var cancellation = new CancellationTokenSource();
+        IEnumerable<AgentMemoryRecord> Records()
+        {
+            yield return Memory("first", AgentMemoryKind.Observation);
+            cancellation.Cancel();
+            yield return Memory("second", AgentMemoryKind.Observation);
+            throw new InvalidOperationException("Read past cancellation.");
+        }
+
+        Assert.Throws<OperationCanceledException>(() => new OwnerFactIndex(Records(), cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() => OwnerFactIndex.ForDiscussion([], cancellation.Token));
+        var target = Memory("target", AgentMemoryKind.Observation);
+        var owner = Memory("owner", AgentMemoryKind.Correction);
+        Assert.Throws<OperationCanceledException>(() =>
+            OwnerFactIndex.ConflictsWithOtherFact([target], owner, target, cancellation.Token));
+        Assert.Throws<OperationCanceledException>(() =>
+            OwnerFactIndex.ReusesEvidence([target], target, owner.Evidence, cancellation.Token));
+        var facts = new OwnerFactIndex([]);
+        Assert.Throws<OperationCanceledException>(() =>
+            facts.RebindDuplicates([target], facts, Now, cancellation.Token).ToArray());
+        Assert.Throws<OperationCanceledException>(() => _planner.Plan(
+            Command("cancel", MaintenanceRole.Curator, 10), [], cancellationToken: cancellation.Token));
+    }
+
+    [Fact]
     public void Curator_retains_observations_without_relabeling_them_verified_or_owner_approved()
     {
         var observation = Memory("observation", AgentMemoryKind.Observation);
@@ -44,6 +89,8 @@ public sealed class MemoryMaintenanceTests
         var original = Memory("original", AgentMemoryKind.Observation) with
         {
             FactKey = "garden",
+            Uncertainty = "Could be roses.",
+            RelatedMemoryId = "plants",
             Lifecycle = MemoryLifecycle.Superseded,
             SupersededByMemoryId = "system"
         };
@@ -60,7 +107,8 @@ public sealed class MemoryMaintenanceTests
             RelatedMemoryId = target.Id,
             FactKey = "garden",
             Authority = MemoryAuthority.OwnerCorrection,
-            Decision = new OwnerFactDecision("garden", FactDisposition.Transition, Now, "revision", "digest", [])
+            Decision = new OwnerFactDecision("garden", FactDisposition.Transition, Now, "revision", "digest",
+                [OwnerFactIndex.AliasDigest("roses")])
         };
         Assert.False(OwnerFactIndex.ConflictsWithOtherFact([original, system, target], garden, target));
         Assert.True(OwnerFactIndex.ConflictsWithOtherFact([original, system, target],
@@ -144,6 +192,67 @@ public sealed class MemoryMaintenanceTests
     }
 
     [Theory]
+    [InlineData(false, -1)]
+    [InlineData(false, 1)]
+    [InlineData(true, -1)]
+    [InlineData(true, 1)]
+    public void Pending_owner_duplicate_cannot_supersede_an_independent_target(bool caveat, int offset)
+    {
+        var owner = Memory("owner", AgentMemoryKind.Correction) with
+        {
+            Authority = MemoryAuthority.OwnerCorrection,
+            Lifecycle = MemoryLifecycle.Active
+        };
+        var other = Memory("other", AgentMemoryKind.Observation) with { Lifecycle = MemoryLifecycle.Active };
+        var duplicate = Memory("opaque", AgentMemoryKind.Observation);
+        var retry = Memory("retry", AgentMemoryKind.Correction) with
+        {
+            RelatedMemoryId = other.Id,
+            SubmittedAtUtc = Now.AddSeconds(offset),
+            Text = caveat ? "Independent text." : duplicate.Text,
+            Uncertainty = caveat ? duplicate.Text : null,
+            Evidence = duplicate.Evidence
+        };
+        var plan = _planner.Plan(Command("batch", MaintenanceRole.Curator, 10), [owner, other, duplicate, retry],
+            semanticAssessments: [new SemanticCuratorAssessment(duplicate.Id, SemanticCuratorRelation.SemanticDuplicate,
+                owner.Id, "equivalent", "fixture")]);
+        var changes = plan.Transitions.ToDictionary(item => item.After.Id, item => item.After);
+        Assert.Equal(MemoryLifecycle.Active, changes.GetValueOrDefault(other.Id, other).Lifecycle);
+        Assert.Equal(MemoryLifecycle.Duplicate, changes[duplicate.Id].Lifecycle);
+        Assert.Equal(owner.Id, changes[duplicate.Id].DuplicateOfMemoryId);
+        Assert.Equal(MemoryLifecycle.Disputed, changes[retry.Id].Lifecycle);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Stale_duplicate_advice_blocks_exact_retries_in_both_fields(bool withdrawn)
+    {
+        var old = Memory("old", AgentMemoryKind.Observation) with { Lifecycle = MemoryLifecycle.Superseded };
+        var owner = Memory("owner", AgentMemoryKind.Correction) with
+        {
+            RelatedMemoryId = old.Id,
+            Authority = MemoryAuthority.OwnerCorrection,
+            Lifecycle = withdrawn ? MemoryLifecycle.Excluded : MemoryLifecycle.Active,
+            Decision = new OwnerFactDecision("workstation.os", withdrawn ? FactDisposition.Forget : FactDisposition.Transition,
+                Now, "revision", "digest", [])
+        };
+        var opaque = Memory("opaque", AgentMemoryKind.Observation);
+        var retry = opaque with { Id = "fresh", Text = "Monitor attached.", Uncertainty = opaque.Text };
+        var first = _planner.Plan(Command("stale", MaintenanceRole.Curator, 10), [owner, old, retry, opaque],
+            semanticAssessments: [new SemanticCuratorAssessment(opaque.Id, SemanticCuratorRelation.SemanticDuplicate,
+                old.Id, "stale", "fixture")]);
+        Assert.All(first.Transitions, item => Assert.Equal(MemoryLifecycle.Disputed, item.After.Lifecycle));
+        var saved = first.Transitions.Single(item => item.After.Id == opaque.Id).After;
+        Assert.Equal(old.Id, saved.DuplicateOfMemoryId);
+        Assert.Equal(old.Id, saved.RelatedMemoryId);
+        var second = _planner.Plan(Command("again", MaintenanceRole.Curator, 10),
+            [owner, old, saved, opaque with { Id = "text" }, retry with { Id = "uncertainty" }]);
+        Assert.Equal(2, second.Transitions.Count);
+        Assert.All(second.Transitions, item => Assert.Equal(MemoryLifecycle.Disputed, item.After.Lifecycle));
+    }
+
+    [Theory]
     [InlineData(MemoryLifecycle.Duplicate)]
     [InlineData(MemoryLifecycle.Excluded)]
     public void Known_semantic_duplicate_cannot_return_under_a_fresh_id_after_withdrawal(MemoryLifecycle lifecycle)
@@ -164,7 +273,13 @@ public sealed class MemoryMaintenanceTests
         var replay = Memory("replay", AgentMemoryKind.Observation) with { Text = duplicate.Text, Evidence = duplicate.Evidence };
         var plan = _planner.Plan(Command("withdrawn", MaintenanceRole.Curator, 10), [owner, old, duplicate, replay]);
         Assert.Equal(MemoryLifecycle.Disputed, Assert.Single(plan.Transitions).After.Lifecycle);
-        Assert.False(new OwnerFactIndex([owner, old, duplicate]).Blocks(replay with { Text = "Independent evidence." }));
+        var caveat = replay with { Text = "Independent evidence.", Uncertainty = duplicate.Text };
+        var facts = new OwnerFactIndex([owner, old, duplicate]);
+        Assert.True(facts.Blocks(caveat));
+        Assert.False(facts.Blocks(caveat with { Uncertainty = null }));
+        Assert.False(facts.Blocks(caveat with { Evidence = old.Evidence with { Locator = "fresh" } }));
+        var retry = _planner.Plan(Command("retry", MaintenanceRole.Curator, 10), [owner, old, duplicate, caveat]);
+        Assert.Equal(MemoryLifecycle.Disputed, Assert.Single(retry.Transitions).After.Lifecycle);
     }
 
     [Theory]

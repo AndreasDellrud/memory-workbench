@@ -81,6 +81,16 @@ public sealed partial class CompanionAccessTests
             Evidence = source.Evidence with { Locator = "parallel" }
         });
         await Curate(repository, project);
+        var uncertain = source with
+        {
+            SubmissionId = "uncertain",
+            Text = "A monitor was connected.",
+            Uncertainty = "Unconfirmed report: the workstation runs BAZZITE.",
+            Evidence = source.Evidence with { Locator = "monitor" }
+        };
+        var monitor = await SubmitAsync(uncertain);
+        await Curate(repository, project);
+        Assert.Equal(MemoryLifecycle.Active, (await repository.GetAsync(monitor.Id, default))!.Lifecycle);
         var target = await InspectionAsync(original.Id);
         Assert.Equal("AgentObservation", target.GetProperty("authority").GetString());
         var effective = DateTimeOffset.UtcNow.AddDays(-1);
@@ -278,10 +288,7 @@ public sealed partial class CompanionAccessTests
             Assert.Empty(published);
             return Task.CompletedTask;
         }, default);
-        Assert.True(await discussions.ForgetAsync(project, "old-thread", 1, false, default));
-        await Assert.ThrowsAsync<DiscussionRevisionConflictException>(() => discussions.SubmitAsync(
-            new DiscussionRevisionSubmission(project, "old-thread", 0, "new-replay",
-                "The machine uses Bazzite.", "old-export", "r1", "fixture"), ["old-export"], default));
+        await AssertDecisionBoundaryAsync();
         Assert.True((await ContextAsync("personal")).Abstained);
         foreach (var other in new[] { "personal", "memory workbench" })
         {
@@ -395,6 +402,19 @@ public sealed partial class CompanionAccessTests
         var withdrawal = await ExpectAsync(forget, HttpStatusCode.OK);
         Assert.Equal(withdrawal, await ExpectAsync(forget, HttpStatusCode.OK));
         await ExpectAsync(decision, HttpStatusCode.Gone);
+        await AssertDecisionBoundaryAsync();
+        Assert.True(await discussions.ForgetAsync(project, "old-thread", 1, false, default));
+        await Assert.ThrowsAsync<DiscussionRevisionConflictException>(() => discussions.SubmitAsync(
+            new DiscussionRevisionSubmission(project, "old-thread", 0, "new-replay",
+                "The machine uses Bazzite.", "old-export", "r1", "fixture"), ["old-export"], default));
+        Assert.Equal(monitor.Id, (await SubmitAsync(uncertain)).Id);
+        var uncertainReplay = await SubmitAsync(uncertain with
+        {
+            SubmissionId = "uncertain-replay",
+            Text = "The desk was moved.",
+            Uncertainty = "Possibly running Omarchy on the workstation.",
+            Evidence = source.Evidence with { Locator = "desk" }
+        });
         await SubmitAsync(source with { SubmissionId = "after-forget" });
         var descendant = await SubmitAsync(source with
         {
@@ -423,7 +443,9 @@ public sealed partial class CompanionAccessTests
             "The meadow has grass.", "meadow-export", "r1", "fixture"), ["meadow-export"], default);
         Assert.Single(await discussions.RecallAsync(project, "meadow", 1, default));
         await Curate(repository, project);
+        Assert.Equal(MemoryLifecycle.Disputed, (await repository.GetAsync(uncertainReplay.Id, default))!.Lifecycle);
         var retained = await ContextAsync(project);
+        Assert.DoesNotContain(monitor.Id, JsonSerializer.Serialize(retained));
         Assert.DoesNotContain("Bazzite", JsonSerializer.Serialize(retained));
         Assert.DoesNotContain("Omarchy", JsonSerializer.Serialize(retained));
         await ExpectAsync(decision with
@@ -520,6 +542,19 @@ public sealed partial class CompanionAccessTests
             var body = await response.Content.ReadAsStringAsync();
             Assert.True(status == response.StatusCode, $"{status} expected, received {response.StatusCode} {body}");
             return body;
+        }
+
+        async Task AssertDecisionBoundaryAsync()
+        {
+            // A reader without decision filtering would still see both inputs.
+            var accepted = await imports.GetCandidatesForProjectAsync(project, default);
+            Assert.Contains(accepted, item => item.ReviewDecision == ReviewDecision.Accepted
+                && item.Text.Contains("Bazzite", StringComparison.Ordinal));
+            var revision = Assert.Single(await discussions.GetHistoryAsync(project, "old-thread", default));
+            Assert.Contains("Bazzite", revision.Summary);
+            Assert.Empty(await discussions.RecallAsync(project, "Bazzite", 3, default));
+            Assert.DoesNotContain((await ContextAsync(project)).Findings,
+                item => item.Text.Contains("Bazzite", StringComparison.Ordinal));
         }
 
         async Task ImportAsync(bool repacked = false, bool afterForget = false)

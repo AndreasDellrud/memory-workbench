@@ -99,7 +99,8 @@ public sealed class MemoryMaintenancePlanner
         IReadOnlyList<TrustedVerificationExamination>? examinations = null,
         IReadOnlyList<MemoryVerificationAssessment>? existingAssessments = null,
         IReadOnlyList<SemanticCuratorAssessment>? semanticAssessments = null,
-        IReadOnlyList<SemanticCuratorTagProposal>? tagProposals = null)
+        IReadOnlyList<SemanticCuratorTagProposal>? tagProposals = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command.RunId);
         var scope = MemoryScope.Parse(command.Project);
@@ -119,7 +120,7 @@ public sealed class MemoryMaintenancePlanner
         {
             MaintenanceRole.Curator when examinations is { Count: > 0 } =>
                 throw new ArgumentException("Curator maintenance cannot apply verifier examinations.", nameof(examinations)),
-            MaintenanceRole.Curator => PlanCurator(command, records, semanticAssessments ?? [], tagProposals ?? []),
+            MaintenanceRole.Curator => PlanCurator(command, records, semanticAssessments ?? [], tagProposals ?? [], cancellationToken),
             MaintenanceRole.TagBackfill when examinations is { Count: > 0 }
                 || semanticAssessments is { Count: > 0 } =>
                 throw new ArgumentException("Tag backfill can only apply tag proposals."),
@@ -141,14 +142,15 @@ public sealed class MemoryMaintenancePlanner
         MemoryMaintenanceCommand command,
         IReadOnlyList<AgentMemoryRecord> records,
         IReadOnlyList<SemanticCuratorAssessment> semanticAssessments,
-        IReadOnlyList<SemanticCuratorTagProposal> tagProposals)
+        IReadOnlyList<SemanticCuratorTagProposal> tagProposals, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var working = records.ToDictionary(record => record.Id, StringComparer.Ordinal);
         var semanticByPendingId = semanticAssessments
             .GroupBy(assessment => assessment.PendingMemoryId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
         var ownerFacts = new OwnerFactIndex(records.Where(record => record.Project == command.Project),
-            includeReplays: true, pendingAdvice: semanticByPendingId);
+            includeReplays: true, pendingAdvice: semanticByPendingId, cancellationToken: cancellationToken);
         static bool Compatible(AgentMemoryRecord incoming, AgentMemoryRecord retained) =>
             incoming.FactKey == retained.FactKey && incoming.RelatedMemoryId == retained.RelatedMemoryId;
 
@@ -248,7 +250,22 @@ public sealed class MemoryMaintenancePlanner
             // independently of both submitted links and duplicate lineage.
             if (record.Lifecycle == MemoryLifecycle.Pending && ownerFacts.IsProtected(record.Id)
                 && record.Authority != MemoryAuthority.OwnerCorrection)
+            {
                 updated = updated with { IsProtectedReplay = true };
+                // Stale advice can arrive after the target was superseded or
+                // withdrawn. Preserve exact duplicate identity across retries.
+                if (record.Kind == AgentMemoryKind.Observation
+                    && semanticByPendingId.TryGetValue(record.Id, out var duplicateAdvice)
+                    && duplicateAdvice.Relation == SemanticCuratorRelation.SemanticDuplicate
+                    && duplicateAdvice.TargetMemoryId is { } duplicateId && duplicateId != record.Id
+                    && ownerFacts.IsProtected(duplicateId))
+                    updated = updated with
+                    {
+                        DuplicateOfMemoryId = duplicateId,
+                        RelatedMemoryId = updated.Lifecycle == MemoryLifecycle.Disputed
+                            ? updated.RelatedMemoryId ?? duplicateId : updated.RelatedMemoryId
+                    };
+            }
 
             var transition = new MemoryRecordTransition(record, updated, reason);
             if (record.Lifecycle == MemoryLifecycle.Pending && CanReceiveTags(record)

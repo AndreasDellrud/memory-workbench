@@ -77,7 +77,7 @@ tombstones. Deleting source bytes does not remove a factual decision.
 
 Only matching facts are protected. Unrelated observations, moves, reviewed
 imports and discussions retain their ordinary admission rules after correction
-and withdrawal. Matching checks canonical text, exact source and locator,
+and withdrawal. Matching checks canonical text (including observation uncertainty), exact source and locator,
 linked records, fact keys and explicit whole-word aliases using Unicode NFC
 and invariant case. If a new binding blocks an unrelated active observation solely through a
 shared evidence locator, an independently sourced, unexpired duplicate can
@@ -95,8 +95,23 @@ provenance. Each scope applies its own decisions.
 Active owner corrections rank first among matching memories before the limit.
 Query and tag filters still apply. The reader checks the full scoped ledger
 before projecting reviewed findings or memories. Discussion recall checks
-owner decisions and replay lineage again before publication. A filtered query
+owner decisions, their bound predecessors and exact duplicate identities
+again before publication. A filtered query
 can abstain even when the scope contains an active correction.
+
+## Downgrade boundary
+
+The release controller blocks binary downgrade after any committed data
+change. Keep admission closed if that check fails or the data state is
+unknown. Once a correction or withdrawal commits, every reader must enforce
+the recorded decisions. The previous MWB release cannot do so, even if its
+schema checks pass. Never start it against that database or a copy of it.
+
+The owner fixture verifies after both correction and withdrawal that an
+accepted import and a matching discussion revision still exist while current
+readers suppress them. Restoring a pre-decision backup alone would also lose
+the owner's instruction. Recover with compatible readers and all committed
+decisions intact, then verify context and recall before reopening admission.
 
 ## Synthetic driver
 

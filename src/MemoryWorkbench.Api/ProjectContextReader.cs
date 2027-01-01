@@ -144,7 +144,7 @@ public sealed class ProjectContextReader(
                 .ThenBy(memory => memory.Id, StringComparer.Ordinal).ToArray();
         }
 
-        var context = composer.Compose(scope.Key, candidates, memories, remaining, filtered, snapshot.Memories);
+        var context = composer.Compose(scope.Key, candidates, memories, remaining, filtered, snapshot.Memories, cancellationToken);
         var bytes = expanded ? null : JsonSerializer.SerializeToUtf8Bytes(context, jsonOptions.Value.SerializerOptions);
         if (grant is not null && bytes?.Length > CompanionAccess.MaximumContextBytes)
             return new(StatusCodes.Status413PayloadTooLarge);

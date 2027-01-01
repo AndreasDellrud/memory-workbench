@@ -53,10 +53,10 @@ public sealed class ProjectContextComposer
         IReadOnlyList<AgentMemoryRecord> memories,
         int? limit = null,
         bool filtered = false,
-        IReadOnlyList<AgentMemoryRecord>? snapshot = null)
+        IReadOnlyList<AgentMemoryRecord>? snapshot = null, CancellationToken cancellationToken = default)
     {
         var scope = MemoryScope.Parse(project);
-        var facts = new OwnerFactIndex((snapshot ?? memories).Where(memory => memory.Project == scope.Key));
+        var facts = new OwnerFactIndex((snapshot ?? memories).Where(memory => memory.Project == scope.Key), cancellationToken);
 
         var accepted = candidates
             .Where(candidate => string.Equals(candidate.Project, scope.Key, StringComparison.Ordinal))
@@ -77,9 +77,9 @@ public sealed class ProjectContextComposer
         var scopedMemories = memories
             .Where(memory => string.Equals(memory.Project, scope.Key, StringComparison.Ordinal))
             .Where(memory => !facts.IsHidden(memory.Id))
-            .Where(memory => memory.Lifecycle == MemoryLifecycle.Superseded
-                ? facts.IsHistoricalTarget(memory.Id) || !facts.Blocks(memory)
-                : !facts.Blocks(memory))
+            .Where(memory => !facts.Blocks(memory)
+                || memory.Lifecycle == MemoryLifecycle.Superseded && facts.IsHistoricalTarget(memory.Id)
+                    && !facts.BlocksUncertainty(memory))
             .OrderByDescending(memory => memory.Authority == MemoryAuthority.OwnerCorrection
                 && memory.Lifecycle == MemoryLifecycle.Active && !IsExpired(memory, now))
             .ToArray();

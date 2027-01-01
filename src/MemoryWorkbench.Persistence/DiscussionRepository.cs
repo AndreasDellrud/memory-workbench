@@ -393,13 +393,15 @@ public sealed class DiscussionRepository(
         CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        // Offset pages and their owner exclusions must see the same ranked heads.
+        // Keep the ranking and exclusions in one snapshot. A transaction-local
+        // cursor ranks once and bounds transfer even with a long excluded prefix.
         await using var snapshot = await connection.BeginTransactionAsync(
             System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using var command = connection.CreateCommand();
         using var identifiers = new NpgsqlCommandBuilder();
         var schema = identifiers.QuoteIdentifier(store.Options.DatabaseSchemaName);
         command.CommandText = $$"""
+            declare ranked_heads no scroll cursor for
             with authorized_revisions as materialized (
                 select revision.data
                 from {{schema}}.mt_doc_discussionthreadhead as head
@@ -421,36 +423,34 @@ public sealed class DiscussionRepository(
             where @include_semantic or terms @@ keywords
             order by lexical_match desc, ts_rank_cd(terms, keywords) desc, updated_at desc,
                 data ->> 'ThreadId' collate "C"
-            limit @limit offset @offset
             """;
         command.Parameters.AddWithValue("project", project);
         command.Parameters.AddWithValue("query", query);
         command.Parameters.AddWithValue("include_semantic", embeddingProvider is not null);
-        command.Parameters.AddWithValue("limit", embeddingProvider is null ? limit : Math.Max(limit, MaximumSemanticCandidates + 1));
+        var capacity = embeddingProvider is null ? limit : Math.Max(limit, MaximumSemanticCandidates + 1);
         command.Parameters.AddWithValue("all_sources", allowedSourceIds is null);
         command.Parameters.AddWithValue("sources", allowedSourceIds ?? []);
-        var offset = command.Parameters.AddWithValue("offset", 0);
-        var pageSize = (int)command.Parameters["limit"].Value!;
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        var facts = await ReadOwnerFactsAsync(connection, project, cancellationToken);
         var items = new List<RecallCandidate>();
-        OwnerFactIndex? facts = null;
-        while (items.Count < pageSize)
+        const int batchSize = 64;
+        command.Parameters.Clear();
+        command.CommandText = $"fetch forward {batchSize} from ranked_heads";
+        while (items.Count < capacity)
         {
-            var page = new List<RecallCandidate>();
-            await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
+            var count = 0;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (items.Count < capacity && await reader.ReadAsync(cancellationToken))
             {
-                while (await reader.ReadAsync(cancellationToken))
-                {
-                    var item = new DiscussionRecallItem(reader.GetString(0), reader.GetInt32(1), reader.GetString(2),
-                        reader.GetString(3), reader.GetString(4), reader.GetFieldValue<DateTimeOffset>(5), LexicalReason);
-                    page.Add(new RecallCandidate(item, reader.GetBoolean(6)));
-                }
+                cancellationToken.ThrowIfCancellationRequested();
+                count++;
+                var item = new DiscussionRecallItem(reader.GetString(0), reader.GetInt32(1), reader.GetString(2),
+                    reader.GetString(3), reader.GetString(4), reader.GetFieldValue<DateTimeOffset>(5), LexicalReason);
+                if (!facts.Blocks(item.Summary, item.SourceId, item.Locator))
+                    items.Add(new RecallCandidate(item, reader.GetBoolean(6)));
             }
-            if (page.Count == 0) break;
-            facts ??= await ReadOwnerFactsAsync(connection, project, cancellationToken);
-            items.AddRange(page.Where(candidate => !facts.Blocks(candidate.Item.Summary,
-                candidate.Item.SourceId, candidate.Item.Locator)));
-            if (page.Count < pageSize) break;
-            offset.Value = (int)offset.Value! + page.Count;
+            if (count < batchSize)
+                break;
         }
         return items;
     }
@@ -458,24 +458,32 @@ public sealed class DiscussionRepository(
     private async Task<OwnerFactIndex> ReadOwnerFactsAsync(
         NpgsqlConnection connection, string project, CancellationToken cancellationToken)
     {
-        // Avoid loading ordinary observations unless this scope has owner decisions.
-        // Replay chains can include records outside the direct owner targets.
+        // Follow only owner targets and reciprocal supersession links. UNION
+        // terminates cycles. Never promote replay descendants to bindings.
         using var identifiers = new NpgsqlCommandBuilder();
         var table = identifiers.QuoteIdentifier(store.Options.DatabaseSchemaName) + ".mt_doc_agentmemoryrecord";
         await using var command = connection.CreateCommand();
         command.CommandText = "select to_regclass(@table) is not null";
         command.Parameters.AddWithValue("table", table);
         if (await command.ExecuteScalarAsync(cancellationToken) is false)
-            return new OwnerFactIndex([]);
+            return OwnerFactIndex.ForDiscussion([], cancellationToken);
 
         command.CommandText = $$"""
+            with recursive bindings as (
+                select id, data from {{table}}
+                where data ->> 'Project' collate "C" = @project and data ->> 'Authority' = @authority
+                union
+                select prior.id, prior.data from bindings b
+                join {{table}} prior on prior.id = b.data ->> 'RelatedMemoryId'
+                where prior.data ->> 'Project' collate "C" = @project
+                    and (b.data ->> 'Authority' = @authority or prior.data ->> 'SupersededByMemoryId' = b.id)
+            )
+            select data from bindings
+            union all
             select data from {{table}}
             where data ->> 'Project' collate "C" = @project
-                and exists (
-                    select 1 from {{table}}
-                    where data ->> 'Project' collate "C" = @project
-                        and data ->> 'Authority' = @authority
-                )
+                and data ->> 'DuplicateOfMemoryId' in (select id from bindings)
+                and id not in (select id from bindings)
             """;
         command.Parameters.AddWithValue("project", project);
         command.Parameters.AddWithValue("authority", ((int)MemoryAuthority.OwnerCorrection).ToString(
@@ -483,8 +491,11 @@ public sealed class DiscussionRepository(
         await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         var records = new List<AgentMemoryRecord>();
         while (await rows.ReadAsync(cancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             records.Add(System.Text.Json.JsonSerializer.Deserialize<AgentMemoryRecord>(rows.GetString(0))!);
-        return new OwnerFactIndex(records);
+        }
+        return OwnerFactIndex.ForDiscussion(records, cancellationToken);
     }
 
     private static IReadOnlyList<DiscussionRecallItem> LexicalMatches(IEnumerable<RecallCandidate> candidates, int limit) =>

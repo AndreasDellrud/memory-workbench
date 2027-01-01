@@ -235,7 +235,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
                     .ToListAsync(cancellationToken)
                 : [];
             var plan = planner.Plan(command with { AppliedAtUtc = DateTimeOffset.UtcNow },
-                records, examinations, existingAssessments, semanticAssessments, tagProposals);
+                records, examinations, existingAssessments, semanticAssessments, tagProposals, cancellationToken);
             var directVerifiers = command.VerifyScope
                 ? plan.Assessments.ToDictionary(assessment => assessment.TargetMemoryId,
                     assessment => assessment.VerifierIdentity, StringComparer.Ordinal)
@@ -434,7 +434,7 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         await LockOwnerPublicationAsync(session, ownerCorrection.Project, cancellationToken);
         var existing = await session.LoadAsync<AgentMemoryRecord>(ownerCorrection.Id, cancellationToken);
         var records = await GetForProjectAsync(session, ownerCorrection.Project, cancellationToken, null);
-        var facts = new OwnerFactIndex(records);
+        var facts = new OwnerFactIndex(records, cancellationToken);
         if (existing?.Decision?.Disposition != FactDisposition.Forget
             && (facts.IsForgotten(correction.TargetMemoryId) || facts.IsForgotten(ownerCorrection.Id)))
             throw new ForgottenMemoryException();
@@ -466,25 +466,33 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
 
         if (correction.Decision is { } decision)
         {
-            if (records.Any(record => record.Decision?.Disposition == FactDisposition.Forget
-                    && record.FactKey == decision.FactKey))
-                throw new ForgottenMemoryException();
+            var alreadyBound = false;
+            foreach (var record in records)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (record.FactKey != decision.FactKey)
+                    continue;
+                if (record.Decision?.Disposition == FactDisposition.Forget)
+                    throw new ForgottenMemoryException();
+                if (record.Id != target.Id && record.Authority == MemoryAuthority.OwnerCorrection
+                    && record.Lifecycle == MemoryLifecycle.Active)
+                    alreadyBound = true;
+            }
             if (decision.ExpectedRevision != OwnerFactIndex.Revision(target)
                 || target.Lifecycle != MemoryLifecycle.Active
                 || target.ValidUntilUtc <= correctedAtUtc
                 || target.Kind is not (AgentMemoryKind.Observation or AgentMemoryKind.ReportedOutcome or AgentMemoryKind.Correction)
                 || facts.Blocks(target)
-                || OwnerFactIndex.ConflictsWithOtherFact(records, ownerCorrection, target)
+                || OwnerFactIndex.ConflictsWithOtherFact(records, ownerCorrection, target, cancellationToken)
                 || target.Decision is { } binding && binding.FactKey != decision.FactKey
-                || records.Any(record => record.Id != target.Id && record.Authority == MemoryAuthority.OwnerCorrection
-                    && record.FactKey == decision.FactKey && record.Lifecycle == MemoryLifecycle.Active))
+                || alreadyBound)
                 throw new StaleMemoryCorrectionException(target.Id, target.SupersededByMemoryId);
             if (decision.EffectiveAtUtc > correctedAtUtc
                 || decision.Disposition == FactDisposition.Transition && target.ValidUntilUtc < decision.EffectiveAtUtc
                 || target.Decision is { } prior && decision.EffectiveAtUtc <= prior.EffectiveAtUtc)
                 throw new ArgumentException("Effective time must be newer than the prior decision and no later than recording.");
             if (decision.Disposition != FactDisposition.Forget
-                && (OwnerFactIndex.ReusesEvidence(records, target, ownerCorrection.Evidence)
+                && (OwnerFactIndex.ReusesEvidence(records, target, ownerCorrection.Evidence, cancellationToken)
                     || AgentMemoryFactory.CanonicalText(target.Text) == AgentMemoryFactory.CanonicalText(ownerCorrection.Text)))
                 throw new ArgumentException("A replacement requires distinct evidence and changed content.");
         }
@@ -500,8 +508,8 @@ public sealed class AgentMemoryRepository(IDocumentStore store)
         session.Update(superseded);
         session.Insert(ownerCorrection);
         var after = new OwnerFactIndex(records.Select(item => item.Id == target.Id ? superseded : item)
-            .Append(ownerCorrection));
-        foreach (var retained in after.RebindDuplicates(records, facts, correctedAtUtc))
+            .Append(ownerCorrection), cancellationToken);
+        foreach (var retained in after.RebindDuplicates(records, facts, correctedAtUtc, cancellationToken))
         {
             session.Update(retained);
             session.Insert(History($"{ownerCorrection.Id}:duplicate:{retained.Id}", retained, null,
