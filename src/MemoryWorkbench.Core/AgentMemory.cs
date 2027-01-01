@@ -58,6 +58,7 @@ public sealed record MemoryEvidence
 
 public sealed record AgentMemorySubmission
 {
+    public string? FactKey { get; init; }
     public required string SubmissionId { get; init; }
     public required string Project { get; init; }
     public MemoryScopeKind? ScopeKind { get; init; }
@@ -79,10 +80,21 @@ public sealed record OwnerMemoryCorrection(
     string Text,
     string OwnerIdentity,
     string Reason,
-    MemoryEvidence Evidence);
+    MemoryEvidence Evidence)
+{
+    public OwnerFactDecision? Decision { get; init; }
+}
 
 public sealed record AgentMemoryRecord
 {
+    // Curator-only. A submitted relationship can differ from the protected
+    // target identified by advice, and must survive unchanged for retries.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsProtectedReplay { get; init; }
+    public string? FactKey { get; init; }
+    public OwnerFactDecision? Decision { get; init; }
+    public DateTimeOffset? EffectiveUntilUtc { get; init; }
+    public FactDisposition? PriorDisposition { get; init; }
     public required string Id { get; init; }
     public required string SubmissionId { get; init; }
     public required string Project { get; init; }
@@ -123,6 +135,7 @@ public sealed record MemoryHistoryEntry
     public required MemoryLifecycle Lifecycle { get; init; }
     public required MemoryVerification Verification { get; init; }
     public string[]? AddedTags { get; init; }
+    public string? OriginalRelationshipDigest { get; init; }
     public string[]? OriginalSubmissionTags { get; init; }
     public string? LinkedMemoryId { get; init; }
     public string? LinkedScope { get; init; }
@@ -137,6 +150,7 @@ public static class AgentMemoryFactory
         return new AgentMemoryRecord
         {
             Id = MemoryId(scope.Key, submission.SubmissionId),
+            FactKey = submission.FactKey is null ? null : MemoryTags.Normalize([submission.FactKey], true).Single(),
             SubmissionId = submission.SubmissionId.Trim(),
             Project = scope.Key,
             Text = submission.Text.Trim(),
@@ -178,6 +192,8 @@ public static class AgentMemoryFactory
         return new AgentMemoryRecord
         {
             Id = MemoryId(scope.Key, correction.SubmissionId),
+            Decision = correction.Decision,
+            FactKey = correction.Decision?.FactKey,
             SubmissionId = correction.SubmissionId.Trim(),
             Project = scope.Key,
             Text = correction.Text.Trim(),
@@ -188,7 +204,8 @@ public static class AgentMemoryFactory
             Evidence = Normalize(correction.Evidence),
             Uncertainty = null,
             RelatedMemoryId = correction.TargetMemoryId.Trim(),
-            Lifecycle = MemoryLifecycle.Active,
+            Lifecycle = correction.Decision?.Disposition == FactDisposition.Forget
+                ? MemoryLifecycle.Excluded : MemoryLifecycle.Active,
             Verification = MemoryVerification.NotApplicable
         };
     }
@@ -202,7 +219,7 @@ public static class AgentMemoryFactory
     }
 
     public static string CanonicalText(string text) =>
-        string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+        string.Join(' ', text.Normalize().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
 
     private static MemoryScope Validate(AgentMemorySubmission submission)
     {

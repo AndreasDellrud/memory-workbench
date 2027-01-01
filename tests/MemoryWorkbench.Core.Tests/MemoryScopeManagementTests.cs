@@ -52,6 +52,10 @@ public sealed class MemoryScopeManagementTests
             LastVerifierRunId = null
         }, moved);
         Assert.True(change.IsExactTarget(source, moved, Now));
+        var keyed = source with { FactKey = "workstation.os" };
+        var destination = change.CreateTarget(keyed, "keyed");
+        Assert.Equal(keyed.FactKey, destination.FactKey);
+        Assert.False(change.IsExactTarget(keyed, destination with { FactKey = "garden" }, Now));
         Assert.False(change.IsExactTarget(source, moved with { Project = "owner:ada" }, Now));
         Assert.False(change.IsExactTarget(source, moved with { Text = moved.Text.ToUpperInvariant() }, Now));
         Assert.False(change.IsExactTarget(source, moved with { Evidence = moved.Evidence with { Locator = "other" } }, Now));

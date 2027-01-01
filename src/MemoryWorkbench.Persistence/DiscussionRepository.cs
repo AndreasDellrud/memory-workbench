@@ -1,4 +1,5 @@
 using Marten;
+using MemoryWorkbench.Core;
 using Npgsql;
 
 namespace MemoryWorkbench.Persistence;
@@ -250,6 +251,17 @@ public sealed class DiscussionRepository(
     public async Task WarmRecallAsync(CancellationToken cancellationToken)
     {
         await RecallCurrentAsync("", "warmup", 1, [], cancellationToken);
+        // Exercise the publication transaction before the first timed request.
+        // Empty identifiers cannot be submitted. No result is published or cached.
+        await using var session = store.LightweightSession();
+        await session.BeginTransactionAsync(cancellationToken);
+        var key = ThreadKey("", "");
+        if (!await TryLockForPublicationAsync(session, key, cancellationToken))
+            throw new InvalidOperationException("Discussion recall warmup could not acquire its thread lock.");
+        await AgentMemoryRepository.LockOwnerPublicationAsync(session, "", cancellationToken, shared: true);
+        await ReadOwnerFactsAsync(session.Connection, "", cancellationToken);
+        await session.LoadAsync<DiscussionThreadHead>(key, cancellationToken);
+        await session.LoadAsync<DiscussionRevision>("", cancellationToken);
     }
 
     private async Task<IReadOnlyList<DiscussionRecallItem>> RecallCurrentAsync(
@@ -311,7 +323,8 @@ public sealed class DiscussionRepository(
 
         await using var session = store.LightweightSession();
         await session.BeginTransactionAsync(cancellationToken);
-        var threadKeys = candidates.ToDictionary(item => item.ThreadId, item => ThreadKey(project, item.ThreadId),
+        var unique = candidates.DistinctBy(item => item.ThreadId, StringComparer.Ordinal).ToArray();
+        var threadKeys = unique.ToDictionary(item => item.ThreadId, item => ThreadKey(project, item.ThreadId),
             StringComparer.Ordinal);
         foreach (var key in threadKeys.Values.Order(StringComparer.Ordinal))
         {
@@ -322,15 +335,20 @@ public sealed class DiscussionRepository(
             }
         }
 
+        // Hold the exact scope through publication so a decision cannot
+        // commit between the final check and the write.
+        await AgentMemoryRepository.LockOwnerPublicationAsync(session, project, cancellationToken, shared: true);
+        var facts = await ReadOwnerFactsAsync(session.Connection, project, cancellationToken);
         var current = new List<DiscussionRecallItem>(candidates.Count);
-        foreach (var candidate in candidates)
+        foreach (var candidate in unique)
         {
             var head = await session.LoadAsync<DiscussionThreadHead>(threadKeys[candidate.ThreadId], cancellationToken);
             if (head is null || head.IsRetired)
                 continue;
 
             var revision = await LoadCurrentAsync(session, head, cancellationToken);
-            if (revision.Revision == candidate.Revision)
+            if (revision.Revision == candidate.Revision &&
+                !facts.Blocks(revision.Summary, revision.SourceId, revision.Locator))
                 current.Add(candidate);
         }
         await write(current, cancellationToken);
@@ -375,10 +393,15 @@ public sealed class DiscussionRepository(
         CancellationToken cancellationToken)
     {
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        // Keep the ranking and exclusions in one snapshot. A transaction-local
+        // cursor ranks once and bounds transfer even with a long excluded prefix.
+        await using var snapshot = await connection.BeginTransactionAsync(
+            System.Data.IsolationLevel.RepeatableRead, cancellationToken);
         await using var command = connection.CreateCommand();
         using var identifiers = new NpgsqlCommandBuilder();
         var schema = identifiers.QuoteIdentifier(store.Options.DatabaseSchemaName);
         command.CommandText = $$"""
+            declare ranked_heads no scroll cursor for
             with authorized_revisions as materialized (
                 select revision.data
                 from {{schema}}.mt_doc_discussionthreadhead as head
@@ -400,23 +423,79 @@ public sealed class DiscussionRepository(
             where @include_semantic or terms @@ keywords
             order by lexical_match desc, ts_rank_cd(terms, keywords) desc, updated_at desc,
                 data ->> 'ThreadId' collate "C"
-            limit @limit
             """;
         command.Parameters.AddWithValue("project", project);
         command.Parameters.AddWithValue("query", query);
         command.Parameters.AddWithValue("include_semantic", embeddingProvider is not null);
-        command.Parameters.AddWithValue("limit", embeddingProvider is null ? limit : Math.Max(limit, MaximumSemanticCandidates + 1));
+        var capacity = embeddingProvider is null ? limit : Math.Max(limit, MaximumSemanticCandidates + 1);
         command.Parameters.AddWithValue("all_sources", allowedSourceIds is null);
         command.Parameters.AddWithValue("sources", allowedSourceIds ?? []);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await command.ExecuteNonQueryAsync(cancellationToken);
+        var facts = await ReadOwnerFactsAsync(connection, project, cancellationToken);
         var items = new List<RecallCandidate>();
-        while (await reader.ReadAsync(cancellationToken))
+        const int batchSize = 64;
+        command.Parameters.Clear();
+        command.CommandText = $"fetch forward {batchSize} from ranked_heads";
+        while (items.Count < capacity)
         {
-            var item = new DiscussionRecallItem(reader.GetString(0), reader.GetInt32(1), reader.GetString(2),
-                reader.GetString(3), reader.GetString(4), reader.GetFieldValue<DateTimeOffset>(5), LexicalReason);
-            items.Add(new RecallCandidate(item, reader.GetBoolean(6)));
+            var count = 0;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            while (items.Count < capacity && await reader.ReadAsync(cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                count++;
+                var item = new DiscussionRecallItem(reader.GetString(0), reader.GetInt32(1), reader.GetString(2),
+                    reader.GetString(3), reader.GetString(4), reader.GetFieldValue<DateTimeOffset>(5), LexicalReason);
+                if (!facts.Blocks(item.Summary, item.SourceId, item.Locator))
+                    items.Add(new RecallCandidate(item, reader.GetBoolean(6)));
+            }
+            if (count < batchSize)
+                break;
         }
         return items;
+    }
+
+    private async Task<OwnerFactIndex> ReadOwnerFactsAsync(
+        NpgsqlConnection connection, string project, CancellationToken cancellationToken)
+    {
+        // Follow only owner targets and reciprocal supersession links. UNION
+        // terminates cycles. Never promote replay descendants to bindings.
+        using var identifiers = new NpgsqlCommandBuilder();
+        var table = identifiers.QuoteIdentifier(store.Options.DatabaseSchemaName) + ".mt_doc_agentmemoryrecord";
+        await using var command = connection.CreateCommand();
+        command.CommandText = "select to_regclass(@table) is not null";
+        command.Parameters.AddWithValue("table", table);
+        if (await command.ExecuteScalarAsync(cancellationToken) is false)
+            return OwnerFactIndex.ForDiscussion([], cancellationToken);
+
+        command.CommandText = $$"""
+            with recursive bindings as (
+                select id, data from {{table}}
+                where data ->> 'Project' collate "C" = @project and data ->> 'Authority' = @authority
+                union
+                select prior.id, prior.data from bindings b
+                join {{table}} prior on prior.id = b.data ->> 'RelatedMemoryId'
+                where prior.data ->> 'Project' collate "C" = @project
+                    and (b.data ->> 'Authority' = @authority or prior.data ->> 'SupersededByMemoryId' = b.id)
+            )
+            select data from bindings
+            union all
+            select data from {{table}}
+            where data ->> 'Project' collate "C" = @project
+                and data ->> 'DuplicateOfMemoryId' in (select id from bindings)
+                and id not in (select id from bindings)
+            """;
+        command.Parameters.AddWithValue("project", project);
+        command.Parameters.AddWithValue("authority", ((int)MemoryAuthority.OwnerCorrection).ToString(
+            System.Globalization.CultureInfo.InvariantCulture));
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+        var records = new List<AgentMemoryRecord>();
+        while (await rows.ReadAsync(cancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            records.Add(System.Text.Json.JsonSerializer.Deserialize<AgentMemoryRecord>(rows.GetString(0))!);
+        }
+        return OwnerFactIndex.ForDiscussion(records, cancellationToken);
     }
 
     private static IReadOnlyList<DiscussionRecallItem> LexicalMatches(IEnumerable<RecallCandidate> candidates, int limit) =>

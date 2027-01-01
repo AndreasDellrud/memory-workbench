@@ -76,6 +76,16 @@ if (companionAccess.Restricted)
         return context.Response.WriteAsJsonAsync(new { error = "Companion request failed." });
     }));
 }
+else
+{
+    app.UseWhen(context => context.Request.Path.StartsWithSegments("/api/operator/memory/correction"), branch =>
+        branch.UseExceptionHandler(errors => errors.Run(context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+            context.Response.Headers.CacheControl = "no-store";
+            return context.Response.WriteAsJsonAsync(new { error = "Correction failed." });
+        })));
+}
 app.Use(companionAccess.InvokeAsync);
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -105,6 +115,7 @@ if (companionAccess.Restricted)
 else
 {
     app.MapDiscussionOperator();
+    app.MapOwnerCorrection();
 }
 
 app.MapGet("/api/dashboard", async (

@@ -40,9 +40,9 @@ expired records remain inspectable as stale and are filtered at retrieval time
 even before a maintenance sweep records that transition.
 Maintenance cannot supersede an owner correction or grant instruction, permission
 or owner-decision authority. The local UI opens with an all-scope overview and supports search, exact-scope
-filters and inline record history. It intentionally has no owner-correction write until a narrow,
-authenticated Pilot Inbox decision integration exists; accepting a caller-supplied
-owner name would not establish owner authority.
+filters and inline record history. The owner-approved [local factual correction API](docs/owner-correction.md)
+requires a separate owner credential and an exact target revision. The UI and companion
+routes cannot issue corrections. Durable Pilot Inbox delivery remains deferred.
 
 The earlier source-review path remains available for archiving a selected source,
 reviewing evidence-linked knowledge candidates, and composing a scoped successor

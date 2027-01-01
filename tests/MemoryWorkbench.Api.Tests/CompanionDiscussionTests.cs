@@ -5,7 +5,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Marten;
 using MemoryWorkbench.Api;
+using MemoryWorkbench.Core;
 using MemoryWorkbench.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -38,14 +40,82 @@ public sealed partial class CompanionAccessTests
     [PostgreSqlFact]
     public async Task First_recall_after_restricted_restart_returns_the_surviving_revision()
     {
+        var schema = "restart_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await VerifyPopulatedRestartAsync(schema);
+        }
+        finally
+        {
+            await using var connection = new NpgsqlConnection(Environment.GetEnvironmentVariable("MEMORY_WORKBENCH_TEST_DATABASE"));
+            await connection.OpenAsync();
+            await using var command = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE", connection);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static async Task VerifyPopulatedRestartAsync(string schema)
+    {
         var request = SyntheticDiscussion("restart-" + Guid.NewGuid().ToString("N"));
-        await using (var writer = new CompanionApp(project: request.Project))
+        await using (var writer = new CompanionApp(project: request.Project, databaseSchema: schema))
         {
             using var client = AuthorizedClient(writer);
             Assert.Equal(1, (await SubmitDiscussion(client, request)).Revision);
+            var blocked = request with { ThreadId = "prior", SubmissionId = "prior", Locator = "prior" };
+            Assert.Equal(1, (await SubmitDiscussion(client, blocked)).Revision);
+
+            var duplicate = request with { ThreadId = "copy", SubmissionId = "copy", Locator = "copy" };
+            Assert.Equal(1, (await SubmitDiscussion(client, duplicate)).Revision);
+
+            // More than one fetch batch of newer excluded heads must not
+            // starve the surviving revision when the caller asks for one.
+            for (var i = 0; i < 96; i++)
+            {
+                var prefix = blocked with { ThreadId = $"excluded-{i}", SubmissionId = $"excluded-{i}" };
+                Assert.Equal(1, (await SubmitDiscussion(client, prefix)).Revision);
+            }
+
+            var now = DateTimeOffset.UtcNow;
+            var target = AgentMemoryFactory.Create(Observation(request.Project, "target"), now) with
+            {
+                Lifecycle = MemoryLifecycle.Superseded,
+                Evidence = new MemoryEvidence { SourceType = "fixture", SourceId = blocked.SourceId, Locator = blocked.Locator }
+            };
+            var owner = AgentMemoryFactory.Create(Observation(request.Project, "owner"), now) with
+            {
+                Kind = AgentMemoryKind.Correction,
+                Authority = MemoryAuthority.OwnerCorrection,
+                Lifecycle = MemoryLifecycle.Active,
+                RelatedMemoryId = target.Id,
+                Text = "The deployment was approved.",
+                Decision = new OwnerFactDecision("deployment", FactDisposition.Transition, now, "revision", "digest", [])
+            };
+            await using var session = writer.Services.GetRequiredService<IDocumentStore>().LightweightSession();
+            // Store leaves first so repeated whole-ledger scans need one pass per edge.
+            for (var i = 4096; i > 0; i--)
+            {
+                session.Insert(target with
+                {
+                    Id = $"replay-{i}",
+                    RelatedMemoryId = i == 1 ? target.Id : $"replay-{i - 1}",
+                    Text = $"Different wording {i}",
+                    Evidence = target.Evidence with { Locator = $"independent-{i}" }
+                });
+            }
+            session.Insert(target with
+            {
+                Id = "duplicate",
+                DuplicateOfMemoryId = target.Id,
+                Lifecycle = MemoryLifecycle.Duplicate,
+                Text = duplicate.Summary,
+                Evidence = target.Evidence with { Locator = duplicate.Locator }
+            });
+            session.Insert(target with { SupersededByMemoryId = owner.Id });
+            session.Insert(owner);
+            await session.SaveChangesAsync();
         }
 
-        await using var restarted = new CompanionApp(project: request.Project,
+        await using var restarted = new CompanionApp(project: request.Project, databaseSchema: schema,
             configureSettings: settings => settings.Remove("DiscussionRecall:WarmAtStartup"));
         using var reader = AuthorizedClient(restarted);
         var result = await RecallDiscussion(reader, new RecallRequest(request.Project, "offline queue", 1));

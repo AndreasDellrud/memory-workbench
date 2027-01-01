@@ -311,6 +311,17 @@ public sealed class MemoryContinuityRecoveryTests
 
             Assert.Equal(MemoryLifecycle.Active, (await repository.GetAsync(first.Id, CancellationToken.None))?.Lifecycle);
             Assert.Equal(first.Id, (await repository.GetAsync(original.Id, CancellationToken.None))?.SupersededByMemoryId);
+            var replay = (await repository.SubmitAsync(Submission("repackaged", project) with
+            {
+                Text = original.Text,
+                Evidence = original.Evidence with { SourceId = "new-package" }
+            }, DateTimeOffset.UtcNow, CancellationToken.None)).Memory;
+            await repository.RunMaintenanceAsync(
+                new MemoryMaintenanceCommand("curator-repackaged", project, MaintenanceRole.Curator, 10, DateTimeOffset.UtcNow),
+                new MemoryMaintenancePlanner(), CancellationToken.None);
+            var context = new ProjectContextComposer().Compose(project, [],
+                await repository.GetForProjectAsync(project, CancellationToken.None));
+            Assert.DoesNotContain(context.Memories, memory => memory.Id == replay.Id);
         }
         finally
         {
